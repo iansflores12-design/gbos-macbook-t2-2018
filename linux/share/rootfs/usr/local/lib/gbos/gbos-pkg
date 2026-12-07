@@ -1,0 +1,78 @@
+#!/bin/sh
+# gbos-pkg: validate / install / remove Linux apps for the gbOS "package installer" (os.gbos.linuxhost InstallActivity, docs 6.4).
+# Runs inside the container; the host app drops the file in ~/.cache/gbos-install/ and calls this through linuxd. Output goes to
+# ~/.cache/gbos-install/<job>.out (world-readable: the host app reads it), the last line is "GBOS_EXIT=<n>".
+#   gbos-pkg info      JOB FILE      what the package is (name, version, arch, description) and whether it can run here; as user
+#   gbos-pkg install   JOB FILE      .deb: apt-get install (dependencies from Debian, as container root); AppImage: unpack, add a launcher; as user
+#   gbos-pkg remove    JOB PACKAGE   apt-get remove (container root)
+#   gbos-pkg upgrade   JOB           apt-get update && upgrade (container root)
+# FILE is a bare file name inside ~/.cache/gbos-install; nothing else is accepted. The result for the host:
+#   info prints   KEY=value lines (KIND=deb|appimage, PACKAGE, VERSION, ARCH, DESC, RUNS=yes|no, WHY=...)
+D=/home/user/.cache/gbos-install
+cmd=$1; job=$2; arg=$3
+case "$job" in ''|*[!A-Za-z0-9_.-]*) echo "bad job" >&2; exit 64;; esac
+mkdir -p "$D"; exec > "$D/$job.out" 2>&1; chmod 644 "$D/$job.out" 2>/dev/null
+trap 'echo "GBOS_EXIT=$?"' EXIT
+fail() { echo "ERROR=$*"; exit 2; }
+case "$cmd" in
+  info|install)
+    case "$arg" in ''|*/*|.*|*[!A-Za-z0-9_.+~-]*) fail "bad file name";; esac
+    f=$D/$arg; [ -f "$f" ] || fail "no such file"
+    sz=$(wc -c < "$f"); [ "$sz" -gt 100 ] || fail "file too small"; [ "$sz" -lt 3000000000 ] || fail "file too big"
+    if [ "$(head -c 7 "$f")" = "!<arch>" ] && [ "$(dd if="$f" bs=1 skip=8 count=13 2>/dev/null)" = "debian-binary" ]; then kind=deb
+    elif [ "$(head -c 4 "$f" | od -An -c | tr -d ' \n')" = "177ELF" ] && [ "$(dd if="$f" bs=1 skip=8 count=2 2>/dev/null)" = "AI" ]; then kind=appimage
+    else fail "not a .deb or an AppImage"; fi ;;
+esac
+case "$cmd" in
+  info)
+    if [ $kind = deb ]; then
+      p=$(dpkg-deb -f "$f" Package 2>/dev/null) || fail "damaged .deb"
+      echo KIND=deb; echo PACKAGE=$p; echo VERSION=$(dpkg-deb -f "$f" Version); a=$(dpkg-deb -f "$f" Architecture); echo ARCH=$a
+      echo DESC=$(dpkg-deb -f "$f" Description | head -1)
+      case "$a" in amd64|all) echo RUNS=yes;; *) echo RUNS=no; echo "WHY=built for $a, this system is amd64";; esac
+      dpkg -s "$p" >/dev/null 2>&1 && echo INSTALLED=yes
+    else
+      echo KIND=appimage; echo PACKAGE=${arg%.[Aa]pp[Ii]mage}; echo VERSION=-; echo ARCH=amd64; echo DESC=AppImage; echo RUNS=yes
+    fi ;;
+  install)
+    if [ $kind = deb ]; then
+      a=$(dpkg-deb -f "$f" Architecture); case "$a" in amd64|all) ;; *) fail "built for $a";; esac
+      [ "$(id -u)" = 0 ] || fail "needs the container's root"
+      export DEBIAN_FRONTEND=noninteractive
+      # the image ships without package indexes: refresh them when missing or older than a day (dependencies are fetched from Debian)
+      find /var/lib/apt/lists -maxdepth 1 -name '*Packages*' -mtime -1 2>/dev/null | grep -q . || apt-get update || echo "WARNING=apt-get update failed (offline?): only dependencies already on disk can be used"
+      # no Recommends: Debian packages recommend whole stacks (Claude Desktop: QEMU for a VM feature we do not offer, 359 packages instead of 5);
+      # libglib2.0-bin is the small answer to the "kde-cli-tools | ... | libglib2.0-bin" style alternatives of desktop apps
+      apt-get install -y --no-install-recommends -o APT::Sandbox::User=root -o Dpkg::Options::=--force-confold "$f" libglib2.0-bin || exit 3
+      echo "INSTALLED=$(dpkg-deb -f "$f" Package)"
+    else
+      n=${arg%.[Aa]pp[Ii]mage}; n=$(echo "$n" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9.\n-' '_')
+      base=$HOME/.local/share/gbos-appimages/$n; rm -rf "$base"; mkdir -p "$base" "$HOME/.local/share/applications"
+      cp "$f" "$base/app.AppImage" && chmod 755 "$base/app.AppImage" || exit 3
+      # no FUSE in the container: unpack once and run AppRun directly
+      (cd "$base" && ./app.AppImage --appimage-extract >/dev/null 2>&1) || fail "cannot unpack the AppImage"
+      sq=$base/squashfs-root; [ -x "$sq/AppRun" ] || fail "no AppRun in the AppImage"
+      src=$(ls "$sq"/*.desktop 2>/dev/null | head -1)
+      name=$n; icon=; if [ -n "$src" ]; then name=$(sed -n 's/^Name=//p' "$src" | head -1); icon=$(sed -n 's/^Icon=//p' "$src" | head -1); fi
+      iconf=$(ls "$sq/$icon.png" "$sq/.DirIcon" "$sq"/usr/share/icons/hicolor/256x256/apps/"$icon".png "$sq"/usr/share/icons/hicolor/*/apps/"$icon".png 2>/dev/null | head -1)
+      out=$HOME/.local/share/applications/appimage-$n.desktop
+      { echo "[Desktop Entry]"; echo "Type=Application"; echo "Name=${name:-$n}"; echo "Exec=$sq/AppRun --no-sandbox %U"
+        [ -n "$iconf" ] && echo "Icon=$iconf"; echo "StartupWMClass=${n}"; echo "Categories=Utility;"; echo "X-GBOS-Source=appimage"; } > "$out"
+      echo "INSTALLED=$n"
+    fi ;;
+  upgrade)   # gbos-pkg upgrade JOB: every installed Debian package, including repositories a .deb registered (Claude Desktop updates this way)
+    [ "$(id -u)" = 0 ] || fail "needs the container's root"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update && apt-get upgrade -y --no-install-recommends -o APT::Sandbox::User=root -o Dpkg::Options::=--force-confold || exit 3
+    echo "UPGRADED=yes" ;;
+  remove)
+    case "$arg" in ''|*[!a-z0-9.+-]*) fail "bad package name";; esac
+    case "$arg" in appimage-*)
+      n=${arg#appimage-}; rm -rf "$HOME/.local/share/gbos-appimages/$n" "$HOME/.local/share/applications/appimage-$n.desktop"; echo "REMOVED=$arg"; exit 0;; esac
+    [ "$(id -u)" = 0 ] || fail "needs the container's root"
+    case "$arg" in libc6|dpkg|apt|bash|dash|coreutils|base-files|systemd|dbus|xdg-desktop-portal|python3|foot) fail "protected package";; esac
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "$arg" || exit 3
+    echo "REMOVED=$arg" ;;
+  *) fail "usage: gbos-pkg info|install|remove JOB ARG";;
+esac
+exit 0

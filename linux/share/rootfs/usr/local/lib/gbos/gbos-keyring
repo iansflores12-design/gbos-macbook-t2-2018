@@ -1,0 +1,13 @@
+#!/bin/sh
+# D-Bus activates this as org.freedesktop.secrets (our /usr/local/share/dbus-1/services comes before gnome-keyring's own file):
+# the session's secret service with an UNENCRYPTED default keyring, created on first use. There is no screen to ask a password on while the
+# app starts, and a prompt would need a display; the plain "[keyring]" text format is opened by gnome-keyring without one. Desktop apps such as
+# Claude Desktop keep their sign-in in it. The data stays in ~/.local/share/keyrings, readable only by the Linux user (the app's own uid),
+# the same protection as the app's other files. To get an encrypted keyring, make a new one with a password in seahorse and make it the default.
+D=${XDG_DATA_HOME:-$HOME/.local/share}/keyrings
+if [ ! -e "$D/default" ]; then
+  mkdir -p "$D" && chmod 700 "$D"
+  printf '[keyring]\ndisplay-name=Default keyring\nctime=0\nmtime=0\nlock-on-idle=false\nlock-after=false\n' > "$D/Default_keyring.keyring" && chmod 600 "$D/Default_keyring.keyring"
+  printf 'Default_keyring' > "$D/default"
+fi
+exec gnome-keyring-daemon --foreground --components=secrets

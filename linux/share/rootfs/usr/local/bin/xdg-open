@@ -1,0 +1,29 @@
+#!/usr/bin/python3
+# gbOS xdg-open: links (http, https, mailto, tel, ...) open in Android's apps (Chrome, Gmail, ...); files open with Android's apps
+# too, through the "Linux files" provider. Talks to the compositor's gbos-host socket. Exit 0 when Android took it.
+import os, socket, sys, urllib.parse
+
+SOCK = os.environ.get('GBOS_HOST_SOCKET', '/usr/local/lib/gbos/wl/gbos-host')
+if len(sys.argv) != 2 or sys.argv[1] in ('-h', '--help'):
+    print('usage: xdg-open { file | URL }', file=sys.stderr)
+    sys.exit(1)
+a = sys.argv[1]
+if a.startswith('file://'):
+    a = urllib.parse.unquote(urllib.parse.urlparse(a).path)
+elif '://' not in a and ':' not in a.split('/')[0]:
+    a = os.path.abspath(a)
+    if not os.path.exists(a):
+        print('xdg-open: %s does not exist' % a, file=sys.stderr)
+        sys.exit(2)
+n = os.getpid()
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(15)
+    s.connect(SOCK)
+    s.sendall(('OPEN %d %s\n' % (n, a.replace('\n', ' '))).encode())
+    for line in s.makefile('r', encoding='utf-8'):
+        if line.startswith('OPENED %d ' % n):
+            sys.exit(0 if line.split()[2] == 'ok' else 4)
+except OSError as e:
+    print('xdg-open: no gbOS host (%s)' % e, file=sys.stderr)
+sys.exit(4)

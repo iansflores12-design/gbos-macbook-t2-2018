@@ -1,0 +1,51 @@
+#!/system/bin/sh
+# gbOS86 — arranque de la Touch Bar.
+#
+# Por defecto: panel físico T2 (hid_appletb_kbd). El overlay de Android se
+# dibuja en la pantalla principal, no en la barra, y dumpsys window cada 3 s
+# + WebView encima de todas las apps traban el sistema. Solo se abre si
+# TOUCHBAR_OVERLAY=1 en gbos.cfg.
+#
+#   TOUCHBAR=0           apaga todo
+#   TOUCHBAR_OVERLAY=1   overlay en la pantalla (demo / PCs sin T2)
+#   TOUCHBAR_MODE=2      0=Esc 1=F1–12 2=medios (default)
+#
+# uso: tb-run.sh <número de arranque>
+N=$1
+G=/postinstall/gbos
+LOG=$G/logs/boot-$N/touchbar.txt
+PKG=org.gbos.touchbar
+
+exec >>"$LOG" 2>&1
+echo "== touchbar $(date) (boot $N)"
+
+if [ "${TOUCHBAR:-1}" = 0 ]; then
+  echo "TOUCHBAR=0: nada que abrir"
+  exit 0
+fi
+
+sh $G/touchbar/hw.sh "$N"
+hw=$?
+echo "hw.sh exit=$hw"
+
+if [ "${TOUCHBAR_OVERLAY:-0}" != 1 ]; then
+  echo "overlay off: la barra es el panel T2 (TOUCHBAR_OVERLAY=1 para la tira en pantalla)"
+  exit 0
+fi
+
+i=0
+while [ $i -lt 60 ]; do
+  pm path $PKG >/dev/null 2>&1 && break
+  sleep 2
+  i=$((i + 1))
+done
+if ! pm path $PKG >/dev/null 2>&1; then
+  echo "no está $PKG: pon gbos/apps/gbos-touchbar.apk (host/build.sh) y reinicia"
+  exit 0
+fi
+
+appops set $PKG SYSTEM_ALERT_WINDOW allow && echo "appops SYSTEM_ALERT_WINDOW: allow" \
+  || echo "appops SYSTEM_ALERT_WINDOW: FALLÓ (la barra no podrá dibujarse)"
+
+start gbos_tbexec 2>/dev/null || true
+exec sh $G/touchbar/touchbar.sh --watch "${TOUCHBAR_EVERY:-3}"

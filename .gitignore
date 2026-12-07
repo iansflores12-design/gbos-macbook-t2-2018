@@ -1,0 +1,32 @@
+# Personal/runtime data
+logs/
+update/
+update.inbox/
+update.rejected/
+*.bak*
+*backup*
+.repair-backup-*/
+
+# Generated binaries / installers
+*.img
+*.AppImage
+*.apk
+*.idsig
+*.tar.gz
+*.sup
+*.bin
+
+# Module/firmware build artifacts
+modules/
+firmware/
+patches/
+patched/
+kmod/
+
+# Local secrets (never commit)
+.gemini/
+*.key
+*.pem
+*.keystore
+.stamps/
+.driver-state

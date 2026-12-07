@@ -1,0 +1,161 @@
+#!/usr/bin/python3
+# gbOS portal backend (docs/linux-apps-architecture.md 5.4, 7): xdg-desktop-portal's FileChooser and Settings for the Linux apps,
+# answered by Android through the compositor's gbos-host socket.
+#   FileChooser: OpenFile / SaveFile / SaveFiles open Android's document picker (Files, Drive, ...); the chosen files come back as
+#                paths inside the container (Android's shared folders are bound in the home; anything else is copied).
+#   Settings:    org.freedesktop.appearance color-scheme (dark / light) and accent-color follow Android, live; GTK 3 gets the
+#                same in ~/.config/gtk-3.0/settings.ini.
+# Started on demand by D-Bus (org.freedesktop.impl.portal.desktop.gbos); XDG_CURRENT_DESKTOP=gbos selects it (gbos-portals.conf).
+import itertools, os, socket, sys, threading, time, urllib.parse
+import dbus, dbus.service, dbus.mainloop.glib
+from gi.repository import GLib
+
+SOCK = os.environ.get('GBOS_HOST_SOCKET', '/usr/local/lib/gbos/wl/gbos-host')
+BUS = 'org.freedesktop.impl.portal.desktop.gbos'
+PATH = '/org/freedesktop/portal/desktop'
+FC = 'org.freedesktop.impl.portal.FileChooser'
+ST = 'org.freedesktop.impl.portal.Settings'
+ids = itertools.count(1)
+theme = {'dark': 0, 'accent': (0.26, 0.52, 0.96)}
+
+
+def ask(line, prefix, timeout=None):
+    """send one request line, wait for the reply line starting with prefix (theme pushes may come in between)"""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    s.connect(SOCK)
+    s.sendall((line + '\n').encode())
+    f = s.makefile('r', encoding='utf-8', newline='\n')
+    try:
+        for ans in f:
+            if ans.startswith(prefix):
+                return ans.rstrip('\n')
+    finally:
+        s.close()
+    return ''
+
+
+def first_mime(options):
+    for name, rules in options.get('filters', []):
+        for kind, pat in rules:
+            if int(kind) == 1 and ' ' not in pat:
+                return str(pat)
+    return '*'
+
+
+class Portal(dbus.service.Object):
+    def _pick(self, mode, options, name, ok):
+        multiple = 1 if options.get('multiple') else 0
+        mime = first_mime(options)
+
+        def run():
+            n = next(ids)
+            try:
+                ans = ask('PICK %d %s %d %s %s' % (n, mode, multiple, mime, name), 'PICKED %d' % n)
+            except OSError as e:
+                print('gbos-portal: host socket:', e, file=sys.stderr)
+                ans = ''
+            parts = ans.split(' ', 2)
+            paths = [p for p in parts[2].split('\t') if p] if len(parts) > 2 else []
+            uris = dbus.Array(['file://' + urllib.parse.quote(p) for p in paths], signature='s')
+            GLib.idle_add(lambda: ok(dbus.UInt32(0 if paths else 1), dbus.Dictionary({'uris': uris}, signature='sv')) and False)
+        threading.Thread(target=run, daemon=True).start()
+
+    @dbus.service.method(FC, in_signature='osssa{sv}', out_signature='ua{sv}', async_callbacks=('ok', 'err'))
+    def OpenFile(self, handle, app_id, parent, title, options, ok, err):
+        self._pick('dir' if options.get('directory') else 'open', options, '', ok)
+
+    @dbus.service.method(FC, in_signature='osssa{sv}', out_signature='ua{sv}', async_callbacks=('ok', 'err'))
+    def SaveFile(self, handle, app_id, parent, title, options, ok, err):
+        self._pick('save', options, str(options.get('current_name', 'archivo')), ok)
+
+    @dbus.service.method(FC, in_signature='osssa{sv}', out_signature='ua{sv}', async_callbacks=('ok', 'err'))
+    def SaveFiles(self, handle, app_id, parent, title, options, ok, err):
+        self._pick('dir', options, '', ok)
+
+    # ---- Settings
+    def _values(self):
+        r, g, b = theme['accent']
+        return {'color-scheme': dbus.UInt32(1 if theme['dark'] else 2, variant_level=1),
+                'accent-color': dbus.Struct((r, g, b), signature='ddd', variant_level=1),
+                'contrast': dbus.UInt32(0, variant_level=1)}
+
+    @dbus.service.method(ST, in_signature='as', out_signature='a{sa{sv}}')
+    def ReadAll(self, namespaces):
+        want = not namespaces or any(ns in ('', 'org.freedesktop.appearance') or
+                                     (ns.endswith('*') and 'org.freedesktop.appearance'.startswith(ns[:-1])) for ns in namespaces)
+        return dbus.Dictionary({'org.freedesktop.appearance': dbus.Dictionary(self._values(), signature='sv')} if want else {},
+                               signature='sa{sv}')
+
+    @dbus.service.method(ST, in_signature='ss', out_signature='v')
+    def Read(self, ns, key):
+        v = self._values().get(key) if ns == 'org.freedesktop.appearance' else None
+        if v is None:
+            raise dbus.exceptions.DBusException('Requested setting not found', name='org.freedesktop.portal.Error.NotFound')
+        return v
+
+    @dbus.service.signal(ST, signature='ssv')
+    def SettingChanged(self, ns, key, value):
+        pass
+
+    @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='ss', out_signature='v')
+    def Get(self, iface, prop):
+        return dbus.UInt32(1, variant_level=1)
+
+    @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='s', out_signature='a{sv}')
+    def GetAll(self, iface):
+        return {'version': dbus.UInt32(1, variant_level=1)}
+
+
+def gtk_ini():
+    for v in ('gtk-3.0', 'gtk-4.0'):
+        d = os.path.expanduser('~/.config/' + v)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, 'settings.ini')
+        lines = [l for l in open(p, encoding='utf-8').read().splitlines()] if os.path.exists(p) else ['[Settings]']
+        lines = [l for l in lines if not l.startswith('gtk-application-prefer-dark-theme')]
+        if '[Settings]' not in lines:
+            lines.insert(0, '[Settings]')
+        lines.insert(lines.index('[Settings]') + 1, 'gtk-application-prefer-dark-theme=%d' % theme['dark'])
+        open(p, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+
+
+def apply_theme(line, portal):
+    # THEME <0|1> #rrggbb
+    try:
+        _, dark, accent = line.split()
+        theme['dark'] = int(dark)
+        theme['accent'] = tuple(int(accent[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    except ValueError:
+        return False
+    gtk_ini()
+    for k, v in portal._values().items():
+        portal.SettingChanged('org.freedesktop.appearance', k, v)
+    return False
+
+
+def theme_watch(portal):
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.connect(SOCK)
+            s.sendall(b'THEME?\n')
+            for line in s.makefile('r', encoding='utf-8'):
+                if line.startswith('THEME '):
+                    GLib.idle_add(apply_theme, line.strip(), portal)
+        except OSError:
+            pass
+        time.sleep(5)
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    name = dbus.service.BusName(BUS, bus, do_not_queue=True)
+    portal = Portal(bus, PATH)
+    threading.Thread(target=theme_watch, args=(portal,), daemon=True).start()
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    main()
