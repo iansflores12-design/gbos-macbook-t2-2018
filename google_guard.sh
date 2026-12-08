@@ -1,16 +1,20 @@
 #!/system/bin/sh
-# Guard against the Google Scene Viewer recursion found in crash.txt.
-# It disables only the unsupported AR component and the crashed process; it does
-# not disable normal Google Search or its Launcher integration.
-CFG=/postinstall/gbos/gbos.cfg
+# One-time block for Google's Scene Viewer recursion, then a low-frequency guard.
+# Normal Google Search remains enabled.
 PKG=com.google.android.googlequicksearchbox
 ACT=$PKG/com.google.android.apps.search.sceneviewer.ViewerActivity
 AR=com.google.ar.core
+LOG=/postinstall/gbos/logs/boot-${1:-0}/google-guard.txt
+for u in 0 10; do
+  pm disable-user --user "$u" "$ACT" >> "$LOG" 2>&1 || true
+  pm disable-user --user "$u" "$AR" >> "$LOG" 2>&1 || true
+  am force-stop --user "$u" "$PKG" >/dev/null 2>&1 || true
+  am force-stop --user "$u" "$AR" >/dev/null 2>&1 || true
+done
 while :; do
-  for u in 0 10; do
-    pm disable --user "$u" "$ACT" >/dev/null 2>&1
-    pm disable-user --user "$u" "$AR" >/dev/null 2>&1
-  done
-  ps -A -o NAME,PID 2>/dev/null | grep -q 'SceneViewer\|sceneviewer' && am force-stop --user 10 "$PKG" >/dev/null 2>&1
-  sleep 5
+  if ps -A -o NAME 2>/dev/null | grep -qi 'sceneviewer'; then
+    echo "$(date +%H:%M:%S) Scene Viewer process detected; stopping Google App to prevent recursive crash" >> "$LOG"
+    am force-stop --user 10 "$PKG" >/dev/null 2>&1 || true
+  fi
+  sleep 30
 done

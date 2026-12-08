@@ -40,19 +40,22 @@ if [ "${TOUCHBAR_OVERLAY:-0}" != 1 ]; then
   exit 0
 fi
 
+# APK installs default to Android's headless user 0; the desktop is user 10.
+# Make the same package available to the interactive user before starting its overlay service.
+pm install-existing --user 10 "$PKG" >> "$LOG" 2>&1 || true
 i=0
 while [ $i -lt 60 ]; do
-  pm path $PKG >/dev/null 2>&1 && break
+  pm path --user 10 "$PKG" >/dev/null 2>&1 && break
   sleep 2
   i=$((i + 1))
 done
-if ! pm path $PKG >/dev/null 2>&1; then
-  echo "no está $PKG: pon gbos/apps/gbos-touchbar.apk (host/build.sh) y reinicia"
+if ! pm path --user 10 "$PKG" >/dev/null 2>&1; then
+  echo "no está $PKG para user 10: pm path --user 10 falló"
   exit 0
 fi
 
-appops set $PKG SYSTEM_ALERT_WINDOW allow && echo "appops SYSTEM_ALERT_WINDOW: allow" \
-  || echo "appops SYSTEM_ALERT_WINDOW: FALLÓ (la barra no podrá dibujarse)"
+appops set --user 10 "$PKG" SYSTEM_ALERT_WINDOW allow && echo "appops user 10 SYSTEM_ALERT_WINDOW: allow" \
+  || echo "appops user 10 SYSTEM_ALERT_WINDOW: FALLÓ (la barra no podrá dibujarse)"
 
 start gbos_tbexec 2>/dev/null || true
 exec sh $G/touchbar/touchbar.sh --watch "${TOUCHBAR_EVERY:-3}"

@@ -46,7 +46,9 @@ cp "$SVG" "$TMP/unpacked/assets/icons/gbos-toolbox.svg"
   cd "$TMP/unpacked"
   # The host app sets extractNativeLibs=false. Keep ELF libraries uncompressed and page-aligned,
   # otherwise Android rejects it with INSTALL_FAILED_INVALID_APK while extracting native libs.
-  zip -X -q -r -9 "$TMP/unsigned.apk" . -x 'lib/x86_64/*.so'
+  zip -X -q -r -9 "$TMP/unsigned.apk" . -x 'lib/x86_64/*.so' -x 'resources.arsc'
+  # Android 11+ requires the resource table stored and 4-byte aligned too.
+  zip -X -q -0 "$TMP/unsigned.apk" resources.arsc
   zip -X -q -0 "$TMP/unsigned.apk" lib/x86_64/libgbos-wl.so
 )
 "$AAPT2" dump badging "$TMP/unsigned.apk" >/dev/null

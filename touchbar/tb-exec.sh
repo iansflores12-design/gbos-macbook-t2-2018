@@ -17,7 +17,7 @@
 # uso: tb-exec.sh <número de arranque>
 N=$1
 G=/postinstall/gbos
-Q=/data/data/org.gbos.touchbar/files/cmd
+Q=/data/user/10/org.gbos.touchbar/files/cmd
 LOG=$G/logs/boot-$N/touchbar-keys.txt
 T=/data/local/tmp/gbos-tb.cmd
 

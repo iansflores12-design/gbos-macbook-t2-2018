@@ -1156,8 +1156,8 @@ service gbos_logcat_boot /system/bin/timeout 600 /system/bin/logcat -b all -v th
     seclabel u:r:shell:s0
     oneshot
 
-# Crash buffer only. Rotate at 256 KB × 3: a StackOverflowError in Scene Viewer wrote 313 MB
-# to FAT in boot-13 and stalled the whole machine. The full dump is not useful.
+# Crash buffer only. Rotate at 128 KB × 2: Scene Viewer once wrote 313 MB of recursive stack traces
+# to FAT and stalled the whole machine. Keep the recent failure context without risking the volume.
 service gbos_crashlog /system/bin/logcat -b crash -v threadtime -r 128 -n 2 -f /postinstall/gbos/logs/boot-$N/crash.txt
     user root
     group root log
@@ -1167,7 +1167,7 @@ service gbos_crashlog /system/bin/logcat -b crash -v threadtime -r 128 -n 2 -f /
 # GBOS_RUN_SH is empty unless RUN_SH_BACKCHANNEL=1 (see above). hook.sh expands it here, so init never sees a property reference.
 service gbos_sync /system/bin/sh -c "while true; do sleep 5; ${GBOS_RUN_SH}sync; done"
 
-service gbos_google_guard /system/bin/sh /postinstall/gbos/google_guard.sh
+service gbos_google_guard /system/bin/sh /postinstall/gbos/google_guard.sh $N
     user root
     group root
     seclabel u:r:shell:s0
