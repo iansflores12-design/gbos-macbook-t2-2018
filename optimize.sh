@@ -97,7 +97,7 @@ done
 for user in 0 10; do
   am force-stop --user "$user" com.google.android.googlequicksearchbox 2>/dev/null
   am force-stop --user "$user" com.google.ar.core 2>/dev/null
-  pm disable --user "$user" \
+  pm disable-user --user "$user" \
     com.google.android.googlequicksearchbox/com.google.android.apps.search.sceneviewer.ViewerActivity \
     >/dev/null 2>&1
   pm disable-user --user "$user" com.google.ar.core >/dev/null 2>&1

@@ -1156,9 +1156,9 @@ service gbos_logcat_boot /system/bin/timeout 600 /system/bin/logcat -b all -v th
     seclabel u:r:shell:s0
     oneshot
 
-# Crash buffer only. Rotate at 128 KB × 2: Scene Viewer once wrote 313 MB of recursive stack traces
-# to FAT and stalled the whole machine. Keep the recent failure context without risking the volume.
-service gbos_crashlog /system/bin/logcat -b crash -v threadtime -r 128 -n 2 -f /postinstall/gbos/logs/boot-$N/crash.txt
+# Crash buffer only. Rotate at 16 KB × 2: recursive Scene Viewer traces once wrote 313 MB to FAT.
+# Small closed files keep enough failure context without exhausting the volume or leaving long chains.
+service gbos_crashlog /system/bin/logcat -b crash -v threadtime -r 16 -n 2 -f /postinstall/gbos/logs/boot-$N/crash.txt
     user root
     group root log
     seclabel u:r:shell:s0
