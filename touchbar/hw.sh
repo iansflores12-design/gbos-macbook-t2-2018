@@ -81,6 +81,26 @@ load_mods
 mdev -s 2>/dev/null
 sleep 0.3 2>/dev/null || true
 
+# The 8302 keyboard HID can probe before USB 8102 creates appletb_backlight, then log
+# "Failed to get backlight device". Rebind that one HID device after the backlight exists.
+rebind_kbd_after_backlight() {
+  [ -e "$SYS/class/backlight/appletb_backlight/brightness" ] || return 0
+  for f in "$SYS"/bus/hid/devices/*/mode; do
+    [ -f "$f" ] || continue
+    d=${f%/mode}; id=${d##*/}; drv=$(readlink -f "$d/driver" 2>/dev/null)
+    case "$drv" in *hid-appletb-kbd*)
+      [ -w "$drv/unbind" ] && [ -w "$drv/bind" ] || continue
+      if echo "$id" > "$drv/unbind" 2>/dev/null; then
+        sleep 0.2
+        echo "$id" > "$drv/bind" 2>/dev/null && say "rebound $id after appletb_backlight appeared"
+      fi
+      ;;
+    esac
+  done
+}
+rebind_kbd_after_backlight
+sleep 0.2 2>/dev/null || true
+
 if set_mode; then
   say "hid-appletb-kbd listo (Fn = F1–F12, suelta = medios)"
 else

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">gbOS Toolbox</title>
+  <desc id="desc">A compact blue toolbox with drawers and a handle.</desc>
+  <rect x="6" y="6" width="116" height="116" rx="34" fill="#E8F0FE"/>
+  <path d="M43 40V31c0-6 4-10 10-10h22c6 0 10 4 10 10v9" fill="none" stroke="#174EA6" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="22" y="38" width="84" height="68" rx="15" fill="#1A73E8"/>
+  <path d="M22 54h84" fill="none" stroke="#8AB4F8" stroke-width="7"/>
+  <rect x="34" y="66" width="60" height="26" rx="8" fill="#F8FAFF"/>
+  <rect x="57" y="74" width="14" height="5" rx="2.5" fill="#5F6368"/>
+  <circle cx="40" cy="47" r="3" fill="#34A853"/>
+  <circle cx="88" cy="47" r="3" fill="#FBBC04"/>
+</svg>

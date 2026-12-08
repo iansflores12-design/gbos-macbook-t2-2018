@@ -1,9 +1,6 @@
 # Touch Bar gbOS86 — especificación
 
-La Touch Bar del MacBook Pro, **funcional y a su tamaño real**: una tira de 60 px
-de alto (el panel es 2170×60) pegada abajo, sin página de demo, sin selectores y
-**sin nada que ajustar a mano** — la app y el color se detectan solos. Reglas de
-**Google Material 3 Expressive**.
+La barra personalizada de gbOS aparece como overlay de 64 dp en el borde inferior de la pantalla principal. Usa Google Sans Flex, perfiles por app y controles integrados. El panel OLED físico del T2 enumera como HID para teclas y backlight, pero el kernel actual no expone un framebuffer/API para dibujar HTML arbitrario en ese OLED; la interfaz personalizada se muestra en pantalla, no fingimos que se renderiza en el panel físico.
 
 | Archivo | Qué es |
 |---|---|
@@ -209,8 +206,7 @@ fila está abierta las sugerencias se ocultan para no competir por el ancho, y
   del slider baja a 64–120 px.
 - El launcher pasa `?app=`, `?seed=%23RRGGBB` y `?theme=dark|light|auto`; el host
   puede empujar app, color y medios en caliente.
-- Sin Touch Bar física es una franja en pantalla; con panel físico
-  (`05ac:8302`, sin driver hoy) el mismo perfil se dibuja ahí cuando exista.
+- El overlay personalizado se dibuja en la pantalla principal. El panel `05ac:8302` sí tiene driver HID para sus teclas/modos y el `05ac:8102` para backlight; ninguno implementa salida de píxeles HTML al OLED.
 
 ## Integración en el sistema (hecha)
 
@@ -227,7 +223,7 @@ perfil al cambiar de app. `TOUCHBAR=0` en `gbos.cfg` la apaga.
 Límites conocidos: `input text` no acepta UTF-8, así que los acentos y los
 emojis del autocorrector se anotan en el log y no se escriben; `seek` (saltar en
 la onda) tampoco tiene keyevent, la barra mueve su propio reproductor. Sin
-driver del panel físico (`05ac:8302`) la tira se dibuja en pantalla.
+el OLED físico no acepta dibujo arbitrario con el driver actual; la barra personalizada se dibuja en pantalla.
 
 ## API de la barra (lo que el host tiene que llamar)
 
@@ -256,8 +252,7 @@ Los ids de `key()` son los `data-id` de cada tecla (`esc`, `fn`, `f1`…`f12`,
 `play`, `prev`, `next`, `fwd10`, `back`, `forward`, `reload`, `share`, `star`,
 `search`, `control`…).
 
-Falta solo el overlay (`Activity`/`WindowManager` en `gbos-linuxhost.apk`) y el
-driver del panel (`05ac:8302`).
+El APK host `org.gbos.touchbar` implementa el overlay Android. El driver HID del panel físico sí funciona para teclas y modo multimedia; la salida de píxeles al OLED requiere soporte kernel/T2 que no existe en este build.
 
 Probado en navegador: fuente cargada (`document.fonts.check` = true), fondo
 `rgb(0,0,0)`, superficies grises, targets de 48 px, 22 perfiles, autocorrector

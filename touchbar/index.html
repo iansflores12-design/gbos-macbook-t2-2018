@@ -124,6 +124,7 @@ body{
 .gemini-glow{position:absolute;left:8%;right:8%;bottom:-18px;height:42px;pointer-events:none;opacity:.18;filter:blur(18px);transform:scaleX(.92);background:radial-gradient(ellipse at center,var(--primary) 0%,color-mix(in srgb,var(--primary) 55%,transparent) 26%,transparent 72%);transition:opacity 240ms ease,transform 300ms cubic-bezier(.25,.1,.25,1),filter 240ms ease;z-index:-1}.gemini-glow.on{opacity:.74;transform:scaleX(1.06);animation:gemini-breathe 2.4s ease-in-out infinite alternate}.gemini-glow.audio{opacity:.58;filter:blur(14px);animation:gemini-react 900ms ease-in-out infinite alternate}@keyframes gemini-breathe{from{transform:scaleX(.96) translateY(3px);opacity:.48}to{transform:scaleX(1.08) translateY(-2px);opacity:.82}}@keyframes gemini-react{from{transform:scaleX(.9);filter:blur(18px)}to{transform:scaleX(1.12);filter:blur(12px)}}
 /* ---------- la barra: docked toolbar 64dp, superficie neutra ---------- */
 .tb{
+  position:relative;isolation:isolate;overflow:visible;
   display:flex;align-items:center;justify-content:space-between;gap:var(--pad-in);
   width:100%;height:var(--tb-h);min-height:var(--tb-h);flex:0 0 auto;
   padding:calc(var(--dp)*.5) var(--pad-out);

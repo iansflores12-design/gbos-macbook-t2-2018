@@ -1177,10 +1177,10 @@ service gbos_audiodiag /system/bin/sh -c "sleep 60; cd /proc/asound; ( head -n 3
     seclabel u:r:shell:s0
     oneshot
 
-# Linux apps container (docs/linux-apps-architecture.md L1): linuxd builds it from /data/gbos-linux/rootfs (user/PID/mount/UTS/
-# IPC/cgroup namespaces, Android network, PID 1 = linux-init) and serves /data/gbos-linux/run/host.sock for the host app.
-# LINUX=1 in gbos.cfg starts it at boot_completed; without a rootfs it logs "no rootfs" and exits.
-service gbos_linuxd /postinstall/gbos/linux/linuxd serve
+# Linux apps container: launch.sh verifies/installs the bundled Debian rootfs on first use, then starts linuxd's
+# host.sock service. The first extraction is logged to /data/gbos-linux/log/container.log and can take several minutes.
+# LINUX=1 in gbos.cfg starts this once at boot_completed.
+service gbos_linuxd /system/bin/sh /postinstall/gbos/linux/launch.sh
     user root
     group root
     seclabel u:r:shell:s0
@@ -1526,6 +1526,7 @@ service gbos_touchbar /system/bin/sh /postinstall/gbos/touchbar/tb-run.sh $N
     user root
     group root graphics
     seclabel u:r:shell:s0
+    oneshot
     disabled
 
 RC

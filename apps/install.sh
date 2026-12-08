@@ -30,6 +30,20 @@ for apk in $G/apps/*.apk; do
   fi
   cp "$apk" /data/local/tmp/gbos-app.apk
   out=$(pm install -r -g /data/local/tmp/gbos-app.apk 2>&1)
+  case "$out" in
+    *INSTALL_FAILED_UPDATE_INCOMPATIBLE*)
+      # PackageManager cannot update across signing keys. Reinstall only these gbOS-owned host shells;
+      # the Linux rootfs/config live separately under /data/gbos-linux and remain untouched.
+      pkg=
+      case "$name" in
+        gbos-touchbar.apk) pkg=org.gbos.touchbar ;;
+        gbos-linuxhost.apk) pkg=os.gbos.linuxhost ;;
+      esac
+      if [ -n "$pkg" ] && pm uninstall "$pkg" >/dev/null 2>&1; then
+        out=$(pm install -r -g /data/local/tmp/gbos-app.apk 2>&1)
+      fi
+      ;;
+  esac
   rm -f /data/local/tmp/gbos-app.apk
   say "$name: pm install: $out"
   case "$out" in *Success*) echo "$sum" > "$ST/$name.sha";; esac

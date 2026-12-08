@@ -39,7 +39,8 @@ APK=$OUT/gbos-touchbar.apk
 }
 echo "build: build-tools ${BT##*/}, platform ${PLAT##*/}"
 
-rm -rf build
+# Preserve the local signing key; only generated build outputs are refreshed.
+rm -rf build/classes build/dex build/assets build/unsigned.apk build/aligned.apk
 mkdir -p build/classes build/dex build/assets "$OUT"
 cp ../index.html build/assets/index.html
 

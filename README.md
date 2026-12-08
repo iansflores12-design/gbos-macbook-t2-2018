@@ -5,25 +5,26 @@ Replicable overlay for gbOS86 on MacBookPro15,1 (T2): Touch Bar host, Gemini API
 ## Security
 
 - Never commit Gemini API keys.
-- Configure keys only in Linux Toolbox:
-  - `/data/gbos-linux/.gemini/config.json`
-  - run `tools/gemini/set-key.sh`
-- API keys and fallback models are read locally by `tools/gemini/gemini.py`.
+- Configure keys inside Linux Toolbox at `$HOME/.config/gbos-gemini/config.json` with `gbos-gemini-set-key`.
+- The CLI reads local keys/models there; no key is embedded in the Android APK or repository.
 
 ## Gemini
 
 The `gemini.py` client supports multiple API keys and models. Models are tried in order, then each fallback key.
 
 ```sh
-python3 tools/gemini/gemini.py "Explain this in Spanish"
+gbos-gemini "Explain this in Spanish"
 ```
 
-## Touch Bar
+## Touch Bar and Linux Toolbox visual assets
 
+- The Touch Bar overlay uses the embedded Google Sans Flex font and screen/keyboard backlight sliders.
+- `apps/icons/gbos-toolbox.svg` is the canonical vector icon; `tools/usb/brand-linuxhost-apk.sh` embeds it in a locally rebuilt host APK and signs with the local debug key.
+- The Linux rootfs overlay installs Google Sans Flex and a Fontconfig sans-serif preference, plus the same scalable SVG icon.
 - Screen and keyboard backlight controls are sliders.
 - The keyboard slider only writes a real `/sys/class/leds/*kbd*` or `/sys/class/backlight/*kbd*` device.
-- Touch ID unlock UI is presented only when SEP/T2 support reports it as available.
-- Gemini uses a native bridge without a separate launcher app.
+- Touch ID is not yet connected to a T2 SEP/HAL event; no unlock action is exposed as functional.
+- Gemini CLI is available inside Linux Toolbox. A prompt-entry/response bridge from the Android Touch Bar is still pending.
 
 ## Build
 

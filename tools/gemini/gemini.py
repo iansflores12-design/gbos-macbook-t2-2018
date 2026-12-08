@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import json, os, sys, urllib.request, urllib.error
 
-CONFIG=os.environ.get('GEMINI_CONFIG','/data/gbos-linux/.gemini/config.json')
+CONFIG=os.environ.get('GEMINI_CONFIG',os.path.join(os.path.expanduser('~'),'.config/gbos-gemini/config.json'))
 ENDPOINT='https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
 
 def load():

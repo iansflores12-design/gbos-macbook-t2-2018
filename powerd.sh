@@ -4,11 +4,10 @@
 # maximum clock, and runtime PM of idle PCI / USB devices. Two modes (POWER_MODE in gbos.cfg, or `sh powerctl.sh steady|hybrid` at run time):
 #   steady  conservative and flat, for long compiles and continuous work: no short-term boost (PL2 = PL1), a clock ceiling below
 #           turbo, EPP balance_power. Predictable temperature and fan, small differences between plugged in and battery.
-#   hybrid  (default) contained base (EPP power, ceiling ~60 %, PL1 15-20 W) that goes up only while there is real demand (CPU busy
-#           over HYBRID_UP %, or the iGPU working above its base clock: UI transitions, active windows, compiles) and drops back
-#           after HYBRID_HOLD quiet polls. Plugged in the boost reaches the firmware's own limits; on battery it is capped.
+#   hybrid  (default) runs a low-noise base and boosts only on sustained CPU or measurable iGPU busy demand. A mere raised GPU
+#           clock is not demand: on the Mac it stayed boosted at idle desktop load. HYBRID_HOLD avoids rapid fan oscillation.
 # Sources: ac / battery / low (battery under POWERD_LOW %, default 20: turbo off, lower ceilings). Thermal: package temperature above
-# POWERD_HOT C (default 90) on two checks in a row lowers the active PL1 by 5 W (floor 12 W), under POWERD_COOL (75) it climbs back.
+# POWERD_HOT C (default 75) on two checks in a row lowers active PL1 by 5 W; below POWERD_COOL (default 62) it climbs back.
 #
 # RULE: this script never reads-to-change or writes screen brightness, keyboard backlight, panel power or any LED. The user keeps
 # direct control of both at all times. tools/test_powerd.sh fails if the source contains a write to those paths, and checks that
@@ -22,11 +21,10 @@ MODE_FILE=${POWERD_MODE_FILE:-/data/local/tmp/gbos-power-mode}
 STAT=${POWERD_STAT:-/proc/stat}
 cfg() { v=$(sed -n "s/^$1=\([0-9][0-9]*\)$/\1/p" "$CFG" 2>/dev/null | tail -1); echo "${v:-$2}"; }
 cfgs() { v=$(sed -n "s/^$1=\([a-z]*\)$/\1/p" "$CFG" 2>/dev/null | tail -1); echo "${v:-$2}"; }
-POLL=$(cfg POWERD_POLL 2); LOW=$(cfg POWERD_LOW 20); HOT=$(cfg POWERD_HOT 80); COOL=$(cfg POWERD_COOL 65)
-# UP 35 / HOLD 12: el default 60/3 dejaba el i7-8750H a 10 W y turbo off en cuanto
-# la UI bajaba de 60 % (boot-13: 20–33 % busy, PL1 10 W, se sentía trabado) y
-# oscilaba boost cada ~20 s. Subir el suelo y alargar el hold.
-UP=$(cfg HYBRID_UP 35); HOLD=$(cfg HYBRID_HOLD 12); SLOWEVERY=$(cfg POWERD_SLOW_EVERY 5)
+POLL=$(cfg POWERD_POLL 2); LOW=$(cfg POWERD_LOW 20); HOT=$(cfg POWERD_HOT 75); COOL=$(cfg POWERD_COOL 62)
+# Sustained CPU/GPU thresholds plus a long hold keep the i7-8750H responsive without treating
+# ordinary iGPU clock changes as demand; the previous frequency trigger held boost at desktop idle.
+UP=$(cfg HYBRID_UP 45); GUP=$(cfg HYBRID_GPU_UP 55); HOLD=$(cfg HYBRID_HOLD 15); SLOWEVERY=$(cfg POWERD_SLOW_EVERY 5)
 log() { echo "$(date +%H:%M:%S) $*" >> "$OUT"; }
 wr() { [ -w "$1" ] || [ -n "$POWERD_SYS" -a -f "$1" ] || return 1; [ "$(cat "$1" 2>/dev/null)" = "$2" ] && return 0; echo "$2" > "$1" 2>/dev/null; }
 
@@ -65,7 +63,15 @@ cpu_busy() {   # % busy since the last call, from /proc/stat
   idle=$(( $4 + ${5:-0} )); dt=$((tot - PT)); di=$((idle - PI)); PT=$tot; PI=$idle
   [ $dt -gt 0 ] && echo $(( (dt - di) * 100 / dt )) || echo 0
 }
-gpu_active() { f=$(cat $GT/gt_act_freq_mhz 2>/dev/null); [ -n "$f" ] && [ -n "$GPU_BASE" ] && [ "$f" -gt "$GPU_BASE" ]; }
+gpu_busy() {
+  for f in "$SYS/class/drm/card0/gt/gt0/gt_busy_percent" "$SYS/class/drm/card0/gt_busy_percent"; do
+    [ -r "$f" ] || continue
+    v=$(cat "$f" 2>/dev/null)
+    case "$v" in ''|*[!0-9]*) continue;; esac
+    echo "$v"; return 0
+  done
+  echo 0
+}
 
 epp() { for c in $SYS/devices/system/cpu/cpu[0-9]*/cpufreq; do wr $c/energy_performance_preference $1; done; }
 pci_pm() {   # auto|on for every PCI device except the T2 (106b:1801/1802): its sleep breaks the keyboard and the SSD
@@ -87,13 +93,13 @@ min() { [ $1 -lt $2 ] && echo $1 || echo $2; }
 profile() {
   m=$1; s=$2; b=$3
   case "$m:$s" in
-    steady:ac)      E=balance_power PCT=75 TB=0 P1=$(min 24 $W1) P2=$(min 24 $W1) G=850 ;;
-    steady:battery) E=power PCT=60 TB=1 P1=$(min 14 $W1) P2=$(min 14 $W1) G=650 ;;
-    hybrid:ac)      if [ "$b" = 1 ]; then E=balance_performance PCT=100 TB=0 P1=$W1 P2=$W2 G=${GPU_FW:-1100}
-                    else E=balance_power PCT=80 TB=0 P1=$(min 22 $W1) P2=$(min 28 $W2) G=850; fi ;;
-    hybrid:battery) if [ "$b" = 1 ]; then E=balance_performance PCT=100 TB=0 P1=$(min 28 $W1) P2=$(min 45 $W2) G=1100
-                    else E=balance_power PCT=80 TB=0 P1=$(min 18 $W1) P2=$(min 24 $W2) G=850; fi ;;
-    *:low)          E=power PCT=40 TB=1 P1=8 P2=10 G=450; [ "$m:$b" = hybrid:1 ] && PCT=55 ;;
+    steady:ac)      E=balance_power PCT=65 TB=1 P1=$(min 15 $W1) P2=$(min 18 $W2) G=700 ;;
+    steady:battery) E=power PCT=45 TB=1 P1=$(min 9 $W1) P2=$(min 11 $W2) G=500 ;;
+    hybrid:ac)      if [ "$b" = 1 ]; then E=balance_performance PCT=90 TB=0 P1=$(min 45 $W1) P2=$(min 65 $W2) G=1000
+                    else E=balance_power PCT=65 TB=1 P1=$(min 14 $W1) P2=$(min 18 $W2) G=650; fi ;;
+    hybrid:battery) if [ "$b" = 1 ]; then E=balance_performance PCT=75 TB=0 P1=$(min 18 $W1) P2=$(min 25 $W2) G=800
+                    else E=power PCT=50 TB=1 P1=$(min 10 $W1) P2=$(min 12 $W2) G=550; fi ;;
+    *:low)          E=power PCT=35 TB=1 P1=8 P2=10 G=450 ;;
   esac
   [ -n "$GPU_FW" ] && [ "$G" -gt "$GPU_FW" ] 2>/dev/null && G=$GPU_FW
 }
@@ -140,7 +146,7 @@ if command -v $SET >/dev/null 2>&1; then
     *) $SET put global battery_saver_constants "${cur},adjust_brightness_disabled=true" 2>/dev/null;; esac
   log "brightness rule: battery saver dimming off (battery_saver_constants=$($SET get global battery_saver_constants 2>/dev/null)), brightness mode untouched ($($SET get system screen_brightness_mode 2>/dev/null))"
 fi
-log "powerd start: poll ${POLL}s low ${LOW}% hot ${HOT}C cool ${COOL}C up ${UP}% hold ${HOLD}; firmware PL1 ${W1} W PL2 ${W2} W, GPU ${GPU_BASE:-?}-${GPU_FW:-?} MHz; mode $(mode)"
+log "powerd start: poll ${POLL}s low ${LOW}% hot ${HOT}C cool ${COOL}C CPU-up ${UP}% GPU-up ${GUP}% hold ${HOLD}; firmware PL1 ${W1} W PL2 ${W2} W, GPU ${GPU_BASE:-?}-${GPU_FW:-?} MHz; mode $(mode)"
 
 # P2 service trimming: TRIM_PACKAGES="pkg pkg ..." in gbos.cfg. Disabled for user 0 once; a package taken off the list is enabled again.
 TRIM=$(sed -n 's/^TRIM_PACKAGES="\([^"]*\)"$/\1/p' "$CFG" 2>/dev/null | tail -1)
@@ -159,13 +165,14 @@ while :; do
   m=$(mode); cap=$(capacity)
   if on_ac; then s=ac; elif [ "${cap:-100}" -lt "$LOW" ]; then s=low; else s=battery; fi
   busy=$(cpu_busy)
-  want=0   # demand (hybrid only): CPU busy, or the iGPU above its base clock
-  if [ "$m" = hybrid ]; then if [ "$busy" -ge "$UP" ] || gpu_active; then want=1; fi; fi
+  want=0   # demand (hybrid only): sustained CPU use or actual iGPU busy percent, not its idle frequency
+  gbusy=$(gpu_busy)
+  if [ "$m" = hybrid ]; then if [ "$busy" -ge "$UP" ] || [ "$gbusy" -ge "$GUP" ]; then want=1; fi; fi
   if [ $want = 1 ]; then quiet=0; nb=1; else quiet=$((quiet + 1)); if [ $quiet -ge $HOLD ]; then nb=0; else nb=$boost; fi; fi
   [ "$m" = steady ] && nb=0
   if [ "$m" != "$cur_mode" ] || [ "$s" != "$src" ] || [ "$nb" != "$boost" ]; then
     boost=$nb; apply $m $s $boost; cur_mode=$m; src=$s; set_pl
-    log "mode $m, source $s (battery ${cap}%), boost $boost, busy ${busy}%: EPP $E ceiling ${PCT}% turbo-off $TB PL1 ${cur1} W PL2 ${cur2} W GPU max ${G:-?} MHz"
+    log "mode $m, source $s (battery ${cap}%), boost $boost, busy ${busy}% GPU-busy ${gbusy}%: EPP $E ceiling ${PCT}% turbo-off $TB PL1 ${cur1} W PL2 ${cur2} W GPU max ${G:-?} MHz"
   fi
   tick=$((tick + 1))   # thermal: every POWERD_SLOW_EVERY polls
   if [ $((tick % SLOWEVERY)) = 0 ]; then
