@@ -95,12 +95,12 @@ done
 # the crash buffer repeatedly. Keep normal Search/Launcher usable; disable only
 # the unsupported AR Scene Viewer component and Google's AR Core package.
 for user in 0 10; do
-  am force-stop --user "$user" com.google.android.googlequicksearchbox 2>/dev/null
+  # Google Quick Search stays enabled and running; only the broken Scene Viewer Activity is disabled.
   am force-stop --user "$user" com.google.ar.core 2>/dev/null
   pm disable-user --user "$user" \
     com.google.android.googlequicksearchbox/com.google.android.apps.search.sceneviewer.ViewerActivity \
     >/dev/null 2>&1
-  pm disable-user --user "$user" com.google.ar.core >/dev/null 2>&1
+  pm path com.google.ar.core >/dev/null 2>&1 && pm disable-user --user "$user" com.google.ar.core >/dev/null 2>&1
 done
 
 # ==============================================================================

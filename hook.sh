@@ -1309,6 +1309,7 @@ $GBOS_DEBUG_DIAGNOSTIC_START
     start gbos_ksu
     start gbos_apps
     start gbos_downloads
+    sleep 8
     start gbos_touchbar
 
 # update_engine runs normally to satisfy GMS binder without crashing
@@ -1529,7 +1530,8 @@ service gbos_tbexec /system/bin/sh /postinstall/gbos/touchbar/tb-exec.sh $N
     seclabel u:r:shell:s0
     disabled
 
-service gbos_touchbar /system/bin/sh /postinstall/gbos/touchbar/tb-run.sh $N
+service gbos_touchbar /system/bin/sh /postinstall/gbos/touchbar/touchbar-user10.sh $N
+    oneshot
     user root
     group root graphics
     seclabel u:r:shell:s0

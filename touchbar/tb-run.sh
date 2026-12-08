@@ -58,4 +58,4 @@ appops set --user 10 "$PKG" SYSTEM_ALERT_WINDOW allow && echo "appops user 10 SY
   || echo "appops user 10 SYSTEM_ALERT_WINDOW: FALLÓ (la barra no podrá dibujarse)"
 
 start gbos_tbexec 2>/dev/null || true
-exec sh $G/touchbar/touchbar.sh --watch "${TOUCHBAR_EVERY:-3}"
+exec sh $G/touchbar/touchbar.sh --watch "${TOUCHBAR_EVERY:-3}" 2>/dev/null
