@@ -22,7 +22,7 @@ if [ -d "$G/linux/share/rootfs" ]; then
   cp -a "$G/linux/share/rootfs/." "$ROOT/" 2>> "$LOG" || echo "linux-launch: rootfs overlay copy failed" >> "$LOG"
 fi
 # FAT has no Unix executable bits; set the small Toolbox commands after overlay/rootfs setup.
-for f in gbos-gemini gbos-gemini-set-key gbos-gemini-setup gbos-app-icon; do
+for f in gbos-gemini gbos-gemini-set-key gbos-gemini-setup gbos-app-icon gbos-app-manager; do
   [ ! -f "$ROOT/usr/local/bin/$f" ] || chmod 0755 "$ROOT/usr/local/bin/$f" 2>/dev/null || true
 done
 exec "$G/linux/linuxd" serve

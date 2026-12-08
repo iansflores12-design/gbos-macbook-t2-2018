@@ -33,6 +33,17 @@ cd gbos/touchbar/host
 ./build.sh
 ```
 
+Install or remove Linux apps from Toolbox:
+
+```sh
+gbos-app-manager install /path/to/app.AppImage
+gbos-app-manager install /path/to/package.deb
+gbos-app-manager list
+gbos-app-manager uninstall my-app
+```
+
+The AppImage is copied to `~/Applications`, gets a native `.desktop` launcher and is executable. `.deb` packages use `apt` inside the Toolbox container.
+
 Copy a launcher icon after installing the new app:
 
 ```sh

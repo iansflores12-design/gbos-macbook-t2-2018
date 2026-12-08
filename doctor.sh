@@ -100,6 +100,7 @@ check_persistent() {
     if [ -S "$L/run/host.sock" ]; then emit PASS linuxd "host.sock is there"; else emit FAIL linuxd "no $L/run/host.sock: linuxd is not serving"; fi
     [ -S "$L/run/wl/wayland-0" ] && emit PASS compositor "wayland-0 socket" || emit WARN compositor "no wayland-0 socket (the host app starts it)"
     [ -S "$L/run/wl/gbos-host" ] && emit PASS host_socket "gbos-host socket (file picker, open, theme)" || emit WARN host_socket "no gbos-host socket"
+    [ -x "$L/rootfs/usr/local/bin/gbos-app-manager" ] && emit PASS app_manager "Linux AppImage/.deb manager installed" || emit WARN app_manager "Linux app manager missing"
     ap=$($PM path os.gbos.linuxhost 2>/dev/null | head -1 | sed 's/^package://')
     if [ -n "$ap" ]; then
       emit PASS host_app "installed: $ap"

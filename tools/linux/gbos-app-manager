@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Small Linux app manager for gbOS Toolbox: .deb and AppImage registration.
+Uses no third-party packages; Desktop entries are the source of launcher metadata.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME_DIR = Path.home()
+APP_DIR = HOME_DIR / '.local/share/applications'
+ICON_DIR = HOME_DIR / '.local/share/icons/hicolor/256x256/apps'
+BIN_DIR = HOME_DIR / '.local/bin'
+APP_DIR.mkdir(parents=True, exist_ok=True)
+ICON_DIR.mkdir(parents=True, exist_ok=True)
+BIN_DIR.mkdir(parents=True, exist_ok=True)
+
+def run(args):
+    subprocess.run(args, check=True)
+
+def install_deb(path):
+    if shutil.which('apt'):
+        run(['sudo', 'apt', 'install', '-y', str(path)])
+    else:
+        raise RuntimeError('apt is unavailable')
+
+def desktop_icon(name, icon):
+    candidates=[]
+    if icon:
+        candidates.append(icon)
+    candidates.extend([name, name.lower(), 'application-x-executable'])
+    for value in candidates:
+        if value:
+            return value
+    return 'application-x-executable'
+
+def install_appimage(path):
+    path = Path(path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    if not os.access(path, os.X_OK):
+        path.chmod(path.stat().st_mode | 0o111)
+    name = path.stem.replace(' ', '-').replace('_', '-')
+    install_dir = HOME_DIR / 'Applications'
+    install_dir.mkdir(parents=True, exist_ok=True)
+    target = install_dir / path.name
+    if target != path:
+        shutil.copy2(path, target)
+    target.chmod(target.stat().st_mode | 0o111)
+    launcher = APP_DIR / (name + '.desktop')
+    launcher.write_text(
+        '[Desktop Entry]\n'
+        'Type=Application\n'
+        f'Name={name}\n'
+        f'Exec="{target}" %U\n'
+        f'Icon={desktop_icon(name, None)}\n'
+        'Terminal=false\n'
+        'Categories=Utility;\n'
+        'StartupNotify=true\n', encoding='utf-8')
+    try:
+        run(['update-desktop-database', str(APP_DIR)])
+    except Exception:
+        pass
+    print(f'AppImage installed: {target}')
+    print(f'Launcher registered: {launcher}')
+    return launcher
+
+def list_launchers():
+    found=[]
+    for directory in (APP_DIR, Path('/usr/local/share/applications'), Path('/usr/share/applications')):
+        if directory.is_dir():
+            found.extend(sorted(directory.glob('*.desktop')))
+    for path in sorted(set(found), key=lambda p: p.name.lower()):
+        name=''; icon=''; exec_line=''
+        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('Name=') and not name: name=line.partition('=')[2]
+            elif line.startswith('Icon=') and not icon: icon=line.partition('=')[2]
+            elif line.startswith('Exec=') and not exec_line: exec_line=line.partition('=')[2]
+        print(f'{path.name}\t{name or "-"}\t{icon or "-"}\t{exec_line or "-"}')
+
+def uninstall_appimage(name):
+    launcher = APP_DIR / (name if name.endswith('.desktop') else name + '.desktop')
+    if launcher.is_file():
+        launcher.unlink()
+    for folder in (HOME_DIR / 'Applications',):
+        for candidate in folder.glob('*') if folder.is_dir() else []:
+            if candidate.stem.lower().replace('_','-') == name.lower().replace('_','-'):
+                candidate.unlink()
+    print(f'Removed launcher and matching AppImage for {name}')
+
+def main():
+    parser=argparse.ArgumentParser(description='gbOS Linux app manager')
+    sub=parser.add_subparsers(dest='cmd', required=True)
+    p=sub.add_parser('install'); p.add_argument('file')
+    p=sub.add_parser('list')
+    p=sub.add_parser('uninstall'); p.add_argument('name')
+    args=parser.parse_args()
+    try:
+        if args.cmd=='install':
+            path=Path(args.file)
+            if path.suffix.lower()=='.deb': install_deb(path)
+            elif 'appimage' in path.suffix.lower() or path.suffix.lower()=='': install_appimage(path)
+            else: raise RuntimeError('Use a .deb or AppImage file')
+        elif args.cmd=='list': list_launchers()
+        elif args.cmd=='uninstall': uninstall_appimage(args.name)
+    except subprocess.CalledProcessError as e:
+        print(f'Command failed: {e}', file=sys.stderr); return e.returncode or 1
+    except Exception as e:
+        print(str(e), file=sys.stderr); return 1
+    return 0
+
+if __name__=='__main__':
+    raise SystemExit(main())
