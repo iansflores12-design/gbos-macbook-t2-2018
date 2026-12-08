@@ -1158,7 +1158,7 @@ service gbos_logcat_boot /system/bin/timeout 600 /system/bin/logcat -b all -v th
 
 # Crash buffer only. Rotate at 256 KB × 3: a StackOverflowError in Scene Viewer wrote 313 MB
 # to FAT in boot-13 and stalled the whole machine. The full dump is not useful.
-service gbos_crashlog /system/bin/logcat -b crash -v threadtime -b crash -v threadtime -r 256 -n 3 -f /postinstall/gbos/logs/boot-$N/crash.txt
+service gbos_crashlog /system/bin/logcat -b crash -v threadtime -r 128 -n 2 -f /postinstall/gbos/logs/boot-$N/crash.txt
     user root
     group root log
     seclabel u:r:shell:s0
@@ -1166,6 +1166,12 @@ service gbos_crashlog /system/bin/logcat -b crash -v threadtime -b crash -v thre
 # The laptop is usually powered off by hand, so flush the logs to the stick every 5 s.
 # GBOS_RUN_SH is empty unless RUN_SH_BACKCHANNEL=1 (see above). hook.sh expands it here, so init never sees a property reference.
 service gbos_sync /system/bin/sh -c "while true; do sleep 5; ${GBOS_RUN_SH}sync; done"
+
+service gbos_google_guard /system/bin/sh /postinstall/gbos/google_guard.sh
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
     user root
     group root
     seclabel u:r:shell:s0
@@ -1283,6 +1289,7 @@ $SKIPSETUP_START
 $GBOS_SKIP_LOGIN_START
 $GBOS_STICK_QUIET_START
     start gbos_optimize
+    start gbos_google_guard
     start gbos_sensordiag
     start gbos_powerdiag
 $GBOS_POWERD_START

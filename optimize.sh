@@ -90,24 +90,18 @@ for pkg in $GLOBAL_BLOAT; do
 done
 
 
-# Stability: stop Google App crash-loop packages and its AR Scene Viewer immediately.
-for pkg in com.google.android.googlequicksearchbox com.google.ar.core; do
-  am force-stop --user 10 "$pkg" 2>/dev/null
-  am force-stop --user 0 "$pkg" 2>/dev/null
+# Scene Viewer crash guard (Google Quick Search / AR). ViewerActivity.finish()
+# recursively calls itself in this build, exhausting the main thread and writing
+# the crash buffer repeatedly. Keep normal Search/Launcher usable; disable only
+# the unsupported AR Scene Viewer component and Google's AR Core package.
+for user in 0 10; do
+  am force-stop --user "$user" com.google.android.googlequicksearchbox 2>/dev/null
+  am force-stop --user "$user" com.google.ar.core 2>/dev/null
+  pm disable --user "$user" \
+    com.google.android.googlequicksearchbox/com.google.android.apps.search.sceneviewer.ViewerActivity \
+    >/dev/null 2>&1
+  pm disable-user --user "$user" com.google.ar.core >/dev/null 2>&1
 done
-pm disable --user 10 \
-  com.google.android.googlequicksearchbox/com.google.android.apps.search.sceneviewer.ViewerActivity \
-  >/dev/null 2>&1
-
-# Google app Scene Viewer (AR): ViewerActivity.finish() se llama a sí misma hasta
-# StackOverflowError (boot-13: 35+ FATAL, crash.txt 313 MB, FAT trabado). No hay
-# cámara AR en este PC. El buscador de Google sigue; solo se apaga esa Activity.
-pm disable --user 10 \
-  com.google.android.googlequicksearchbox/com.google.android.apps.search.sceneviewer.ViewerActivity \
-  >/dev/null 2>&1
-pm disable-user --user 10 com.google.ar.core >/dev/null 2>&1
-pm disable-user --user 0 com.google.ar.core >/dev/null 2>&1
-am force-stop com.google.android.googlequicksearchbox 2>/dev/null
 
 # ==============================================================================
 # 6. SUPPORT USER BACKGROUND PROCESSES & MULTITASKING (User 10)
