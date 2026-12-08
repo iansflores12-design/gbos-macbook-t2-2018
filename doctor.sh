@@ -68,6 +68,13 @@ check_overlay() {
   # hardware that worked must keep working after an update
   if ls ${DOCTOR_DRI:-/dev/dri}/renderD* >/dev/null 2>&1; then emit PASS gpu "render node $(ls ${DOCTOR_DRI:-/dev/dri} 2>/dev/null | grep renderD | head -1)"
   else emit FAIL gpu "no /dev/dri/renderD*: the GPU driver did not start"; fi
+  # AMD dGPU on a T2 Mac: the panel is on Intel, so a live amdgpu only holds the Radeon in D0. The blacklist is the low-power state.
+  if grep -qs '^blacklist amdgpu' /etc/modprobe.d/gbos.conf 2>/dev/null; then
+    if ls $SYS/bus/pci/drivers/amdgpu/ 2>/dev/null | grep -q '^0000:'; then
+      emit WARN dgpu "amdgpu is blacklisted but bound this boot: the Radeon still draws power until reboot"
+    else emit PASS dgpu "amdgpu blacklisted (panel on Intel; no idle dGPU draw)"
+    fi
+  fi
   bat=0; for b in $SYS/class/power_supply/*; do [ "$(cat $b/type 2>/dev/null)" = Battery ] && bat=1 && c=$(cat $b/capacity 2>/dev/null); done
   [ $bat = 1 ] && emit PASS battery "battery ${c}%" || { [ "$vendor" = "Apple Inc." ] && emit FAIL battery "no battery (ACPI SBS missing)" || emit SKIP battery "no battery on this machine"; }
   wl=$(ls $SYS/class/net 2>/dev/null | grep -E '^(wlan|wl)' | head -1)
@@ -101,6 +108,14 @@ check_persistent() {
     [ -S "$L/run/wl/wayland-0" ] && emit PASS compositor "wayland-0 socket" || emit WARN compositor "no wayland-0 socket (the host app starts it)"
     [ -S "$L/run/wl/gbos-host" ] && emit PASS host_socket "gbos-host socket (file picker, open, theme)" || emit WARN host_socket "no gbos-host socket"
     [ -x "$L/rootfs/usr/local/bin/gbos-app-manager" ] && emit PASS app_manager "Linux AppImage/.deb manager installed" || emit WARN app_manager "Linux app manager missing"
+    # The host app installs AppImage/.deb files as its own uid; linux-launch.sh creates and owns this home for it.
+    hm=$L/home
+    host_uid=$(awk '$1=="os.gbos.linuxhost"{print $2}' /data/system/packages.list 2>/dev/null | head -n 1)
+    home_uid=$(ls -ldn "$hm" 2>/dev/null | awk '{print $3}')
+    if [ ! -d "$hm" ]; then emit WARN linux_home "no $hm yet: the host app cannot install AppImage/.deb until linux-launch.sh creates it"
+    elif [ -z "${host_uid:-}" ]; then emit SKIP linux_home "$hm exists (host app not installed yet)"
+    elif [ "$home_uid" = "$host_uid" ] && [ -d "$hm/.cache/gbos-install" ]; then emit PASS linux_home "$hm owned by host uid $host_uid, install dir ready"
+    else emit WARN linux_home "$hm owner uid $home_uid != host uid $host_uid (linux-launch.sh fixes this at start)"; fi
     ap=$($PM path os.gbos.linuxhost 2>/dev/null | head -1 | sed 's/^package://')
     if [ -n "$ap" ]; then
       emit PASS host_app "installed: $ap"

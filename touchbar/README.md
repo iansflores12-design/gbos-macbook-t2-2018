@@ -212,10 +212,11 @@ fila está abierta las sugerencias se ocultan para no competir por el ancho, y
 
 | Pieza | Qué hace |
 |---|---|
-| `host/` + `host/build.sh` | Compila **`gbos/apps/gbos-touchbar.apk`** (`org.gbos.touchbar`): un `Service` sin Activity que pone un `WebView` de 64 dp pegado abajo con `TYPE_APPLICATION_OVERLAY`, `FLAG_NOT_FOCUSABLE` y `FLAG_NOT_TOUCH_MODAL`. La barra viaja en `assets/index.html`. |
-| `touchbar.sh` | Resuelve app, color y modo y los manda a ese servicio (`am start-service -n org.gbos.touchbar/.TouchBarService -d <uri>`). Si el APK no está, cae al navegador. |
+| `host/` + `host/build.sh` | Compila **`gbos/apps/gbos-touchbar.apk`** (`org.gbos.touchbar`): `TouchBarActivity` arranca un servicio en primer plano que pone un `WebView` de 64 dp pegado abajo con `TYPE_APPLICATION_OVERLAY`, `FLAG_NOT_FOCUSABLE` y `FLAG_NOT_TOUCH_MODAL`. La barra viaja en `assets/index.html`. |
+| `touchbar.sh` | Resuelve app, color y modo y los manda a la Activity (`am start --user 10 -n org.gbos.touchbar/.TouchBarActivity -d <uri>`). Si el APK no está, cae al navegador. |
 | `tb-run.sh` | En `boot_completed`: espera a que `gbos_apps` instale el APK, concede `SYSTEM_ALERT_WINDOW` con `appops` y deja `touchbar.sh --watch 3` reenviando el perfil. Log en `logs/boot-N/touchbar.txt`. |
-| `tb-exec.sh` | Corre como root (`service gbos_tbexec`), vacía la cola que deja el APK en `files/cmd` y ejecuta `input keyevent`, volumen (`cmd media_session volume`), brillo (`settings put system screen_brightness`) y transporte. Log en `logs/boot-N/touchbar-keys.txt`. |
+| `tb-exec.sh` | Corre como root (`service gbos_tbexec`), vacía la cola que deja el APK en `files/cmd` (device-protected y la antigua) y ejecuta `input keyevent`, volumen (`cmd media_session volume`), brillo (`settings put system screen_brightness`) y transporte. Log en `logs/boot-N/touchbar-keys.txt`. |
+| Bloqueo | Con el keyguard activo la barra muestra PIN/Touch ID y señala el sensor del extremo derecho; `LockBarActivity` pide el PIN/huella nativo. Antes del primer desbloqueo dibuja una barra nativa mínima (el WebView aún no tiene almacenamiento). |
 
 Con eso la barra **aparece sola** encima de la app en primer plano y cambia de
 perfil al cambiar de app. `TOUCHBAR=0` en `gbos.cfg` la apaga.

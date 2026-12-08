@@ -50,6 +50,19 @@ for apk in $G/apps/*.apk; do
 done
 [ $n = 0 ] && say "no APKs in gbos/apps/"
 
+# Linux host home: on first boot linux/launch.sh runs before this script installs os.gbos.linuxhost, so it
+# cannot know the app's uid. Fix ownership here (after pm install) so AppImage/.deb installs work on the
+# very first boot instead of showing "no hay carpeta de usuario" until the next one.
+host_uid=$(awk '$1=="os.gbos.linuxhost"{print $2}' /data/system/packages.list 2>/dev/null | head -n 1)
+home=/data/gbos-linux/home
+if [ -n "${host_uid:-}" ] && [ -d "$home" ]; then
+  home_uid=$(ls -ldn "$home" 2>/dev/null | awk '{print $3}')
+  [ "$home_uid" = "$host_uid" ] || chown -R "$host_uid:$host_uid" "$home" 2>/dev/null
+  mkdir -p "$home/.cache/gbos-install" 2>/dev/null
+  chown "$host_uid:$host_uid" "$home" "$home/.cache" "$home/.cache/gbos-install" 2>/dev/null
+  say "linux home: $home owned by os.gbos.linuxhost uid $host_uid"
+fi
+
 # DOCK_HOME="package/.Activity": the dock as the default home app (Google's launcher stays installed; clearing DOCK_HOME and
 # choosing it again in Settings > Apps > Default apps brings it back).
 if [ -n "$HOME_ACT" ]; then

@@ -1,9 +1,13 @@
 #!/system/bin/sh
+# Arranca la barra del usuario 10. Am start-service falla desde un uid en
+# segundo plano ("app is in background uid null"); una Activity exportada sí
+# puede, y ella arranca el servicio en primer plano.
 set -u
 G=/postinstall/gbos
 N=${1:-0}
 LOG=$G/logs/boot-$N/touchbar-user10.txt
 PKG=org.gbos.touchbar
+URI="file:///postinstall/gbos/touchbar/index.html?app=desktop&seed=%237C4DFF&theme=dark"
 mkdir -p "$(dirname "$LOG")"
 exec >>"$LOG" 2>&1
 echo "== touchbar user10 $(date)"
@@ -14,9 +18,14 @@ done
 pm install-existing --user 10 "$PKG" >/dev/null 2>&1 || true
 appops set --user 10 "$PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
 for i in $(seq 1 15 2>/dev/null || awk 'BEGIN{for(i=1;i<=15;i++)print i}'); do
-  am start-service --user 10 -n "$PKG/.TouchBarService" -d "file:///postinstall/gbos/touchbar/index.html?app=desktop&seed=%237C4DFF&theme=dark" >/dev/null 2>&1 && {
-    echo "TouchBarService started for user 10"; exit 0;
-  }
+  out=$(am start --user 10 -n "$PKG/.TouchBarActivity" -d "$URI" 2>&1); rc=$?
+  echo "am start rc=$rc: $out"
+  if [ $rc = 0 ]; then
+    sleep 2
+    if dumpsys activity services "$PKG" 2>/dev/null | grep -q 'TouchBarService'; then
+      echo "TouchBarService started for user 10"; exit 0
+    fi
+  fi
   sleep 2
 done
 echo "TouchBarService could not be started for user 10"

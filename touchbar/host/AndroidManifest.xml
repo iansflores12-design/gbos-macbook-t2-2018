@@ -1,29 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Host de overlay de la Touch Bar de gbOS86.
-     Un servicio (sin Activity) que pone un WebView de 64dp pegado abajo, no
-     enfocable, encima de la app en primer plano. touchbar.sh le manda la app, el
-     color y el modo en la URI; la barra devuelve las pulsaciones por
-     window.gbosTouchBar y aquí se encolan para tb-exec.sh, que corre como root. -->
+     TouchBarActivity se lanza como usuario 10 desde touchbar-user10.sh y arranca
+     el servicio en primer plano (así Android no lo rechaza por "background uid").
+     El servicio pone un WebView de 64dp pegado abajo, no enfocable, encima de la
+     app en primer plano. touchbar.sh le manda la app, el color y el modo en la
+     URI; la barra devuelve las pulsaciones por window.gbosTouchBar y aquí se
+     encolan para tb-exec.sh, que corre como root. LockBarActivity es la ventana
+     transparente que pide el PIN/huella nativo sobre el bloqueo. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.gbos.touchbar"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
 
     <!-- ventana encima de otras apps; en gbOS la concede root con
          "appops set org.gbos.touchbar SYSTEM_ALERT_WINDOW allow" (tb-run.sh) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- servicio en primer plano (TouchBarActivity lo arranca) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- estado real de la huella; no se usa para desbloquear sin HAL -->
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:label="Touch Bar"
         android:allowBackup="false"
+        android:directBootAware="true"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="false">
 
+        <activity
+            android:name=".TouchBarActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name=".LockBarActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".TouchBarService"
-            android:exported="true"
+            android:exported="false"
             android:stopWithTask="false" />
     </application>
 </manifest>

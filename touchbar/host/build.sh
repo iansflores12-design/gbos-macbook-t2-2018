@@ -28,7 +28,9 @@ fi
 
 SDK=${ANDROID_SDK:-$HOME/Library/Android/sdk}
 BT=$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-PLAT=$(ls -d "$SDK"/platforms/android-* 2>/dev/null | sort -V | tail -n 1)
+# android-37.0 is a preview jar without FingerprintManager; the app asks the platform for the real
+# fingerprint state, so link against the newest stable integer platform (android-36, 35, ...).
+PLAT=$(ls -d "$SDK"/platforms/android-* 2>/dev/null | grep -E '/android-[0-9]+$' | sort -V | tail -n 1)
 JAR=$PLAT/android.jar
 OUT=../../apps
 APK=$OUT/gbos-touchbar.apk

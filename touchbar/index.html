@@ -283,6 +283,33 @@ body{
   .wavewrap{width:64px} .thumb{width:56px;height:26px;min-width:56px} }
 @container (max-width: 460px){ .wavewrap{width:52px} }
 </style>
+<style>
+/* Bloqueo: barra de PIN/Touch ID. Dice la verdad del sensor: si falta el
+   driver T2, lo escribe en vez de fingir que la huella funciona. */
+.lockbar{display:flex;align-items:center;gap:10px;width:100%;height:100%;padding:0 10px;box-sizing:border-box;background:linear-gradient(180deg,#0b0b0d,#000)}
+.lock-id{display:flex;align-items:center;gap:8px;font-weight:760;color:#f6f6f6;white-space:nowrap}
+.lock-id .lg{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.08);color:#fff;flex:0 0 auto}
+.lock-id svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.lock-mid{display:flex;align-items:center;gap:10px;flex:1;min-width:0}
+.lock-btn{display:flex;align-items:center;gap:9px;min-width:0;flex:1;border:0;border-radius:12px;padding:7px 11px;background:rgba(255,255,255,.09);color:#fff;font:inherit;text-align:left}
+.lock-btn:active{transform:scale(.985);background:rgba(255,255,255,.16)}
+.lock-btn .lt{display:flex;flex-direction:column;min-width:0}
+.lock-btn b{font-size:13.5px;font-weight:760;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lock-btn small{font-size:10.5px;font-weight:500;color:#b9b9c0;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lock-btn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+.lock-btn.fp{flex:0 0 auto;background:rgba(124,77,255,.30);border:1px solid rgba(255,255,255,.16)}
+.lock-btn.fp svg{width:25px;height:25px}
+.lock-btn.pin{flex:0 0 auto;background:rgba(255,255,255,.13)}
+.lock-btn.pin small{display:none}
+.lock-btn.big small{display:block}
+.lock-note{font-size:10px;color:#ffb4ab;white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis}
+.lock-right{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+.sensor-tip{display:flex;align-items:center;gap:5px;border:0;border-radius:12px;padding:6px 8px;background:rgba(255,255,255,.07);color:#c9c9d1}
+.sensor-tip svg{width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.sensor-tip .arw{font-size:18px;color:#8f8f99}
+.sensor-tip:active{background:rgba(255,255,255,.13)}
+@media (max-width:560px){.lock-btn small{display:none}.lock-id .t{display:none}}
+</style>
 </head>
 <body>
 <!-- La barra y nada más: el tamaño real de la Touch Bar (2170x60) pegado abajo. -->
@@ -376,7 +403,7 @@ function systemColor(){
   if(b&&hexToRgb(b)) return {hex:b,src:'host'};
   return {hex:'#7C4DFF',src:'M3 por defecto'};
 }
-const state={app:'desktop',seed:'#7C4DFF',src:'',dark:true,fn:false,emoji:false,playing:true,volume:60,bright:100,kbd:0,kbdAvailable:false,unlock:false,geminiActive:false,suggest:[]};
+const state={app:'desktop',seed:'#7C4DFF',src:'',dark:true,fn:false,emoji:false,playing:true,volume:60,bright:100,kbd:0,kbdAvailable:false,unlock:false,lock:false,auth:{locked:false,secure:false,hardware:false,enrolled:false},geminiActive:false,suggest:[]};
 
 function applyScheme(){
   const vars=scheme(state.seed,state.dark);
@@ -427,6 +454,8 @@ const ICONS={
   image:'M3.8 5.4h12.4v9.8H3.8zM3.8 12.6l3.6-3.2 3 3 2.4-2.2 3.4 3.2M12.8 8.2h.01',
   music:'M8 13.4a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M9.7 15V4.8l5.8-1.2v3.2l-4.1 1',
   lock:'M5.6 9h8.8v6.6H5.6zM7.4 9V7.4a2.6 2.6 0 1 1 5.2 0V9',
+  fingerprint:'M10 3.4a6.4 6.4 0 0 0-6.4 6.4M10 3.4a6.4 6.4 0 0 1 6.4 6.4M6.8 9.8a3.2 3.2 0 0 1 6.4 0v2.6M10 9.8v4.4M7.4 12.6v1.8M12.6 12.6v1.2',
+  keypad:'M6 5h.01M10 5h.01M14 5h.01M6 9h.01M10 9h.01M14 9h.01M6 13h.01M10 13h.01M14 13h.01M7 16h6',
   info:'M10 3.4a6.6 6.6 0 1 0 0 13.2 6.6 6.6 0 0 0 0-13.2M10 8.6v4.2M10 6.4h.01'
 };
 /* iconos rellenos: triángulo y barras de play/pausa se leen mal en trazo */
@@ -710,8 +739,69 @@ function mediaTick(ts){
   requestAnimationFrame(mediaTick);
 }
 
+/* Bloqueo: PIN primero y Touch ID después; el sensor real se consulta al
+   host (auth). Si no hay hardware, se dice: no se inventa una huella. */
+function lockAct(fn){
+  const h=HOST.get();
+  if(h&&typeof h[fn]==='function'){ try{ h[fn](); }catch(_){} }
+  setTimeout(refreshAuth,900);
+}
+function refreshAuth(){
+  const h=HOST.get();
+  if(h&&typeof h.auth==='function'){
+    try{ state.auth=Object.assign({},state.auth,JSON.parse(h.auth())); }catch(_){}
+    renderStrip();
+  }
+}
+function lockButton(cls,iconName,title,note,fn){
+  const b=el('button','lock-btn '+cls); b.type='button'; b.title=note||title;
+  b.insertAdjacentHTML('beforeend',ICON(iconName));
+  const t=el('span','lt'), h=el('b'); h.textContent=title; t.append(h);
+  if(note){ const s=el('small'); s.textContent=note; t.append(s); }
+  b.append(t);
+  b.addEventListener('click',()=>lockAct(fn));
+  return b;
+}
+function renderLock(tb){
+  const a=state.auth||{};
+  const bar=el('div','lockbar');
+
+  const id=el('div','lock-id');
+  id.innerHTML='<span class="lg">'+ICON('lock')+'</span><span class="t">Bloqueado</span>';
+  bar.append(id);
+
+  const mid=el('div','lock-mid');
+  if(!a.secure){
+    mid.append(lockButton('big','lock','Crear PIN','Primero el PIN: Touch ID lo necesita','setPin'));
+  } else if(!a.hardware){
+    mid.append(lockButton('big','keypad','Desbloquear con PIN','Touch ID no disponible: falta el driver T2','unlock'));
+  } else if(!a.enrolled){
+    mid.append(lockButton('fp','fingerprint','Añadir huella','Sensor listo: registra un dedo para Touch ID','enroll'));
+  } else {
+    mid.append(lockButton('fp','fingerprint','Touch ID','Toca el sensor: extremo derecho de la barra','unlock'));
+  }
+  bar.append(mid);
+
+  const right=el('div','lock-right');
+  if(a.secure){
+    right.append(lockButton('pin','keypad','PIN','','unlock'));
+    if(a.hardware){
+      const tip=el('button','sensor-tip'); tip.type='button';
+      tip.title='Sensor Touch ID en el extremo derecho de la Touch Bar';
+      tip.innerHTML='<span class="arw">→</span>'+ICON('fingerprint');
+      tip.addEventListener('click',()=>lockAct(a.enrolled?'unlock':'enroll'));
+      right.append(tip);
+    } else {
+      const w=el('div','lock-note'); w.textContent='sensor T2 sin HAL'; right.append(w);
+    }
+  }
+  bar.append(right);
+  tb.append(bar);
+}
+
 function renderStrip(){
   const tb=$('#tb'); tb.textContent='';
+  if(state.lock){ renderLock(tb); return; }
   const left=el('div','seg'); left.append(keyNode('esc'),keyNode('fn')); tb.append(left);
 
   const mid=el('div','seg grow');
@@ -729,7 +819,7 @@ function renderStrip(){
     mid.append(emojiRow());
   } else if(state.unlock){
     const unlock=el('div','unlock'); unlock.innerHTML='<span class="unlock-arrow">↑</span><span>Unlock</span>'; unlock.setAttribute('aria-label','Desbloquear con Touch ID');
-    unlock.addEventListener('click',()=>HOST.call('key','unlock')); mid.append(unlock);
+    unlock.addEventListener('click',()=>lockAct('unlock')); mid.append(unlock);
   } else {
     /* sugerencias del autocorrector: siempre las primeras de la barra, como en el Mac */
     const sg=el('div','grp suggest'); sg.id='sugg';
@@ -969,6 +1059,13 @@ window.TouchBar={
   setKeyboardBrightness(v){ applyKbd(v); renderStrip(); },
   setKeyboardAvailable(v){ state.kbdAvailable=!!v; renderStrip(); },
   setUnlock(v){ state.unlock=!!v; renderStrip(); },
+  setLock(v){
+    state.lock=!!v;
+    if(v){ const h=HOST.get(); if(h&&typeof h.auth==='function'){ try{ state.auth=Object.assign({},state.auth,JSON.parse(h.auth())); }catch(_){} } }
+    renderStrip();
+    if(v) setTimeout(refreshAuth,350);
+  },
+  setAuth(o){ if(o) state.auth=Object.assign({},state.auth,o); renderStrip(); },
   setGeminiActive(v){ state.geminiActive=!!v; applyScheme(); syncGeminiGlow(); renderStrip(); },
   key:keyPress, insert:insertText
 };

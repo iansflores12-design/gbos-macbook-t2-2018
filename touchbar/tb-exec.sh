@@ -17,7 +17,10 @@
 # uso: tb-exec.sh <número de arranque>
 N=$1
 G=/postinstall/gbos
-Q=/data/user/10/org.gbos.touchbar/files/cmd
+# The host writes to device-protected storage so the bar also works on the lock
+# screen (before the first unlock). Keep reading the old path for upgrades.
+Q1=/data/user_de/10/org.gbos.touchbar/files/cmd
+Q2=/data/user/10/org.gbos.touchbar/files/cmd
 LOG=$G/logs/boot-$N/touchbar-keys.txt
 T=/data/local/tmp/gbos-tb.cmd
 
@@ -51,7 +54,8 @@ keycode() { # $1 id de la barra -> código de Android (vacío = no acción)
 }
 
 while :; do
-  [ -s "$Q" ] || { sleep 0.3; continue; }
+  for Q in "$Q1" "$Q2"; do
+  [ -s "$Q" ] || continue
   # leer y vaciar rápido: entre el cat y el truncado no se pierde nada nuevo
   cat "$Q" > "$T" 2>/dev/null
   : > "$Q" 2>/dev/null
@@ -126,4 +130,6 @@ while :; do
         ;;
     esac
   done < "$T"
+  done
+  sleep 0.3
 done

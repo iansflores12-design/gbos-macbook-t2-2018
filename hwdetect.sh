@@ -205,6 +205,21 @@ gbos_modopts() {
     log "hwdetect: MODOPTS: LOAD_I915=0 -> blacklisted i915"
   fi
 
+  # AMD dGPU: with the panel on the Intel GPU (apple_gmux force_igd=y) amdgpu has no CRTC, cannot runtime-suspend and stays in
+  # D0/active (10-15 W). LOAD_AMDGPU=auto blacklists it in that case; =1 keeps it for HDMI/external displays; =0 always blacklists.
+  case "${LOAD_AMDGPU:-auto}" in
+    0)
+      echo "blacklist amdgpu" >> /etc/modprobe.d/gbos.conf
+      log "hwdetect: MODOPTS: LOAD_AMDGPU=0 -> blacklisted amdgpu"
+      ;;
+    auto)
+      if grep -q '^options apple_gmux force_igd=y' /etc/modprobe.d/gbos.conf 2>/dev/null; then
+        echo "blacklist amdgpu" >> /etc/modprobe.d/gbos.conf
+        log "hwdetect: MODOPTS: LOAD_AMDGPU=auto -> blacklisted amdgpu (panel on Intel; dGPU would stay active)"
+      fi
+      ;;
+  esac
+
   [ -n "$MODOPTS" ] || { cp /etc/modprobe.d/gbos.conf /etc/modprobe.conf 2>/dev/null; return 0; }
 
   # Parse module.param=value entries into "options <module> <param>=<val>"

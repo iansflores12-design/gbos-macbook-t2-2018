@@ -105,9 +105,9 @@ open_url() {
   # 1. el host de overlay (gbos/apps/gbos-touchbar.apk): la barra queda encima
   #    de la app en primer plano y cambia de perfil sin recargar
   if pm path --user 10 org.gbos.touchbar >/dev/null 2>&1; then
-    _out=$(am start-service --user 10 -n org.gbos.touchbar/.TouchBarService -d "$1" 2>&1); _rc=$?
+    _out=$(am start --user 10 -n org.gbos.touchbar/.TouchBarActivity -d "$1" 2>&1); _rc=$?
     [ $_rc = 0 ] && return
-    say "host start-service falló (user 10, rc=$_rc): $_out"
+    say "host activity falló (user 10, rc=$_rc): $_out"
   fi
   # 2. sin host, abre en el navegador del usuario interactivo (sin overlay)
   _out=$(am start --user 10 -a android.intent.action.VIEW -d "$1" 2>&1); _rc=$?
