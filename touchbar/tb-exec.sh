@@ -11,6 +11,8 @@
 #   vol <0-100>     cmd media_session volume --stream 3 --set <0-100>
 #   bright <0-100>  settings put system screen_brightness <0-255>
 #   media <accion>  play/pause/next/prev por keyevent; seek queda en el log
+#   ask <id> <txt>  Gemini en la nube con la clave de Linux Toolbox (panel Gemini)
+#   gemini <txt>    igual, sin id (compatibilidad con la barra antigua)
 #
 # El log de cada evento está en logs/boot-N/touchbar-keys.txt.
 #
@@ -23,6 +25,19 @@ Q1=/data/user_de/10/org.gbos.touchbar/files/cmd
 Q2=/data/user/10/org.gbos.touchbar/files/cmd
 LOG=$G/logs/boot-$N/touchbar-keys.txt
 T=/data/local/tmp/gbos-tb.cmd
+# Gemini: la clave vive dentro de Linux Toolbox. El cliente corre en el
+# contenedor; aquí solo se escribe la pregunta y se copia la respuesta a una
+# ruta que el APK puede leer (su carpeta externa y /data/local/tmp).
+BASE=/data/gbos-linux
+LINUXD=$G/linux/linuxd
+GCACHE=$BASE/home/.cache/gbos-gemini
+HOST_UID=$(ls -ldn "$BASE/home" 2>/dev/null | awk '{print $3}')
+[ -n "${HOST_UID:-}" ] || HOST_UID=$(awk '$1=="os.gbos.linuxhost"{print $2}' /data/system/packages.list 2>/dev/null | head -n 1)
+[ -n "${HOST_UID:-}" ] || HOST_UID=10100
+mkdir -p "$GCACHE" /data/local/tmp/gbos-gemini 2>/dev/null
+chown "$HOST_UID:$HOST_UID" "$GCACHE" 2>/dev/null
+chmod 0700 "$GCACHE" 2>/dev/null
+chmod 0755 /data/local/tmp/gbos-gemini 2>/dev/null
 
 exec >>"$LOG" 2>&1
 echo "== tb-exec $(date) (boot $N)"
@@ -51,6 +66,87 @@ keycode() { # $1 id de la barra -> código de Android (vacío = no acción)
     f9)  echo 139 ;; f10) echo 140 ;; f11) echo 141 ;; f12) echo 142 ;;
     *)               echo "" ;;
   esac
+}
+
+# Escribe el JSON en la carpeta externa del APK y en /data/local/tmp. El panel
+# lee la primera que exista; así funciona aunque SELinux/FUSE bloquee una.
+gemini_out() {
+  for gr in "$REXT" "$RTMP"; do
+    [ -n "$gr" ] || continue
+    gd=${gr%/*}
+    mkdir -p "$gd" 2>/dev/null
+    chmod 0775 "$gd" 2>/dev/null
+    printf '%s\n' "$1" > "$gr.tmp" 2>/dev/null \
+      && chmod 0644 "$gr.tmp" 2>/dev/null \
+      && mv -f "$gr.tmp" "$gr" 2>/dev/null
+  done
+}
+
+# $1 = id (vacío = compatibilidad), $2 = pregunta. Corre en segundo plano para
+# que un Gemini lento no bloquee volumen/brillo/teclas de la barra.
+gemini_ask() {
+  gid=$1
+  gp=$2
+  case "$gid" in *[!A-Za-z0-9_-]*) gid="" ;; esac
+  if [ -n "$gid" ]; then
+    REXT=/storage/emulated/10/Android/data/org.gbos.touchbar/files/gemini/$gid.json
+    RTMP=/data/local/tmp/gbos-gemini/$gid.json
+  else
+    REXT=
+    RTMP=/data/local/tmp/gbos-gemini-response.json
+  fi
+  gkey=${gid:-legacy}
+  if [ -z "$gp" ]; then
+    gemini_out '{"ok":false,"error":"Pregunta vacía"}'
+    echo "gemini[$gkey]: pregunta vacía"
+    return
+  fi
+  CFG=$BASE/home/.config/gbos-gemini/config.json
+  if [ ! -f "$CFG" ]; then
+    gemini_out '{"ok":false,"error":"No API key configured","where":"~/.config/gbos-gemini/config.json"}'
+    echo "gemini[$gkey]: falta la clave; en Linux Toolbox: gbos-gemini-set-key"
+    return
+  fi
+  if [ ! -x "$LINUXD" ] || [ ! -d "$BASE/rootfs" ]; then
+    gemini_out '{"ok":false,"error":"Linux Toolbox no está instalado"}'
+    echo "gemini[$gkey]: falta linuxd o el rootfs"
+    return
+  fi
+  gin=$GCACHE/$gkey.in
+  gout=$GCACHE/$gkey.json
+  printf '%s' "$gp" > "$gin" 2>/dev/null || {
+    gemini_out '{"ok":false,"error":"No pude preparar la solicitud"}'
+    echo "gemini[$gkey]: no pude escribir $gin"
+    return
+  }
+  chown "$HOST_UID:$HOST_UID" "$gin" 2>/dev/null
+  chmod 0600 "$gin" 2>/dev/null
+  rm -f "$gout" "$gout.tmp" 2>/dev/null
+  echo "gemini[$gkey]: enviando ($(printf '%s' "$gp" | wc -c | tr -d ' ') bytes)"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 80 "$LINUXD" run -- /usr/local/bin/gbos-gemini \
+      --prompt-file "/home/user/.cache/gbos-gemini/$gkey.in" \
+      --out "/home/user/.cache/gbos-gemini/$gkey.json"
+  else
+    "$LINUXD" run -- /usr/local/bin/gbos-gemini \
+      --prompt-file "/home/user/.cache/gbos-gemini/$gkey.in" \
+      --out "/home/user/.cache/gbos-gemini/$gkey.json"
+  fi
+  grc=$?
+  # linuxd suele esperar, pero si devuelve antes se le da un margen corto.
+  gi=0
+  while [ ! -s "$gout" ] && [ "$gi" -lt 10 ]; do
+    sleep 0.2 2>/dev/null || sleep 1
+    gi=$((gi+1))
+  done
+  if [ -s "$gout" ]; then
+    gemini_out "$(cat "$gout")"
+    echo "gemini[$gkey]: respuesta lista"
+  else
+    gemini_out '{"ok":false,"error":"Linux Toolbox no respondió. Ábrelo y vuelve a intentar."}'
+    echo "gemini[$gkey]: sin respuesta (rc=$grc)"
+  fi
+  rm -f "$gin" "$gout" "$gout.tmp" 2>/dev/null
 }
 
 while :; do
@@ -104,14 +200,16 @@ while :; do
         done
         [ "$found" = 1 ] && echo "kbd $v%" || echo "kbd $v%: sin luz de teclado"
         ;;
-      gemini)
-        p=$(printf '%s' "$rest" | sed 's/[\x00-\x08\x0b\x0c\x0e-\x1f]//g')
-        if [ -f /postinstall/gbos/tools/gemini/gemini.py ]; then
-          python3 /postinstall/gbos/tools/gemini/gemini.py "$p" > /data/local/tmp/gbos-gemini-response.json 2>&1
-          echo "gemini: solicitud completada"
+      gemini|ask)
+        if [ "$cmd" = ask ]; then
+          gid=${rest%% *}
+          if [ "$gid" = "$rest" ]; then gp=""; else gp=${rest#* }; fi
         else
-          echo '{"ok":false,"error":"gemini.py no encontrado"}' > /data/local/tmp/gbos-gemini-response.json
+          gid=""; gp=$rest
         fi
+        gp=$(printf '%s' "$gp" | sed 's/[\x00-\x08\x0b\x0c\x0e-\x1f]//g')
+        gemini_ask "$gid" "$gp" &
+        echo "gemini: solicitud en segundo plano"
         ;;
       media)
         act=${rest%% *}

@@ -108,6 +108,16 @@ check_persistent() {
     [ -S "$L/run/wl/wayland-0" ] && emit PASS compositor "wayland-0 socket" || emit WARN compositor "no wayland-0 socket (the host app starts it)"
     [ -S "$L/run/wl/gbos-host" ] && emit PASS host_socket "gbos-host socket (file picker, open, theme)" || emit WARN host_socket "no gbos-host socket"
     [ -x "$L/rootfs/usr/local/bin/gbos-app-manager" ] && emit PASS app_manager "Linux AppImage/.deb manager installed" || emit WARN app_manager "Linux app manager missing"
+    # Gemini: la barra usa la nube con la clave de Linux Toolbox; no depende del
+    # servicio firmado Gemini Nano/AICore, que en este puerto no tiene HAL.
+    gcfg=$L/home/.config/gbos-gemini/config.json
+    if [ -x "$L/rootfs/usr/local/bin/gbos-gemini" ]; then
+      if [ -f "$gcfg" ] && grep -q '"api_keys"[[:space:]]*:[[:space:]]*\[[[:space:]]*"' "$gcfg"; then
+        emit PASS gemini "cloud key configured (Linux Toolbox)"
+      else
+        emit WARN gemini "no Gemini key: run gbos-gemini-set-key in Linux Toolbox"
+      fi
+    else emit WARN gemini "gbos-gemini client missing from the rootfs"; fi
     # The host app installs AppImage/.deb files as its own uid; linux-launch.sh creates and owns this home for it.
     hm=$L/home
     host_uid=$(awk '$1=="os.gbos.linuxhost"{print $2}' /data/system/packages.list 2>/dev/null | head -n 1)

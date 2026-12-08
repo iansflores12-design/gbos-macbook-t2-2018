@@ -16,6 +16,16 @@ The `gemini.py` client supports multiple API keys and models. Models are tried i
 gbos-gemini "Explain this in Spanish"
 ```
 
+### Gemini in the Touch Bar (cloud, not Nano)
+
+The sparkle key on the right opens a panel with a free prompt and the usual on-device actions (summarize, proofread, rewrite, translate, explain). It calls the cloud API with the key stored in Linux Toolbox; it does **not** use the signed Gemini Nano/AICore service, which has no working HAL on this T2 port.
+
+1. Inside Linux Toolbox run `gbos-gemini-set-key` (the key is read without echo).
+2. Tap the sparkle on the Touch Bar. `tb-exec.sh` runs `gbos-gemini` inside the container and the panel shows the answer.
+3. `Copiar` puts the answer on the clipboard; `Cerrar` dismisses the panel.
+
+The key stays in `$HOME/.config/gbos-gemini/config.json` inside the Linux home. It is not embedded in the APK, the repository or Android's data partition, and the panel refuses to open while the keyguard is locked. If Linux Toolbox is not running, the panel says so instead of pretending.
+
 ## Touch Bar and Linux Toolbox visual assets
 
 - The Touch Bar overlay uses the embedded Google Sans Flex font and screen/keyboard backlight sliders.
@@ -24,7 +34,7 @@ gbos-gemini "Explain this in Spanish"
 - Screen and keyboard backlight controls are sliders.
 - The keyboard slider only writes a real `/sys/class/leds/*kbd*` or `/sys/class/backlight/*kbd*` device.
 - Touch ID is not yet connected to a T2 SEP/HAL event; no unlock action is exposed as functional.
-- Gemini CLI is available inside Linux Toolbox. A prompt-entry/response bridge from the Android Touch Bar is still pending.
+- Gemini in the Touch Bar uses the cloud key from Linux Toolbox: see **Gemini in the Touch Bar** above. The signed Nano/AICore service is not used.
 
 ## Build
 

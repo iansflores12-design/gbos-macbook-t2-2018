@@ -14,9 +14,6 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 
 /**
  * Puente entre la barra (WebView) y Android.
@@ -40,18 +37,7 @@ public class TouchBarBridge {
     }
 
     private void queue(String line) {
-        synchronized (TouchBarBridge.this) {
-            Writer w = null;
-            try {
-                w = new OutputStreamWriter(new FileOutputStream(queue, true), "UTF-8");
-                w.write(line.replace('\n', ' ').replace('\r', ' '));
-                w.write('\n');
-            } catch (Throwable t) {
-                Log.w(TAG, "no pude encolar " + line + ": " + t);
-            } finally {
-                if (w != null) { try { w.close(); } catch (Throwable ignored) {} }
-            }
-        }
+        CmdQueue.append(queue, line);
     }
 
     @JavascriptInterface
@@ -90,22 +76,48 @@ public class TouchBarBridge {
         queue(("media " + action + " " + pos).trim());
     }
 
+    /**
+     * Pregunta síncrona (bloquea el hilo de JavaScript). La barra nueva usa
+     * gemini() y su panel; esto queda para páginas de terceros que llamen a
+     * askGemini y acepten esperar.
+     */
     @JavascriptInterface
     public String ask(String prompt) {
         prompt = prompt == null ? "" : prompt.replace("\n", " ").replace("\r", " ").replace("\t", " ");
-        queue("gemini " + prompt);
-        File out = new File("/data/local/tmp/gbos-gemini-response.json");
-        for (int i = 0; i < 100; i++) {
-            try { Thread.sleep(50); } catch (InterruptedException ignored) {}
-            if (out.exists() && out.length() > 0) {
-                try (FileInputStream in = new FileInputStream(out)) {
-                    byte[] bytes = new byte[(int) out.length()];
+        if (prompt.trim().isEmpty()) return "{\"ok\":false,\"error\":\"Prompt vacío\"}";
+        String id = Long.toString(System.currentTimeMillis(), 36)
+                + Integer.toString((int) (Math.random() * 0x7FFFFFF), 36);
+        queue("ask " + id + " " + prompt);
+        File ext = null;
+        try { ext = ctx.getExternalFilesDir("gemini"); } catch (Throwable ignored) {}
+        File tmp = new File("/data/local/tmp/gbos-gemini/" + id + ".json");
+        File out = new File(ext == null ? new File("/data/local/tmp/gbos-gemini") : ext, id + ".json");
+        for (int i = 0; i < 250; i++) {
+            try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+            File f = out.exists() ? out : (tmp.exists() ? tmp : null);
+            if (f != null && f.length() > 0) {
+                try (FileInputStream in = new FileInputStream(f)) {
+                    byte[] bytes = new byte[(int) f.length()];
                     int n = in.read(bytes);
-                    return new String(bytes, 0, n, "UTF-8");
+                    if (n > 0) return new String(bytes, 0, n, "UTF-8");
                 } catch (Throwable ignored) {}
             }
         }
         return "{\"ok\":false,\"error\":\"Gemini timeout\"}";
+    }
+
+    /** Abre el panel de Gemini (pregunta libre y acciones de resumen/corrección). */
+    @JavascriptInterface
+    public void gemini() {
+        try {
+            if (ctx instanceof TouchBarService) {
+                ((TouchBarService) ctx).openGemini();
+            } else {
+                Log.w(TAG, "gemini: el contexto no es TouchBarService");
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "gemini: " + t);
+        }
     }
 
     /** Pide el PIN/huella nativo de Android (bouncer del keyguard). */

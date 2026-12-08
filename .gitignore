@@ -33,3 +33,6 @@ touchbar/host/build/
 *.keystore
 .stamps/
 .driver-state
+
+# Python bytecode
+__pycache__/

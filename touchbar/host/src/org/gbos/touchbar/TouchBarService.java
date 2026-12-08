@@ -53,6 +53,7 @@ public class TouchBarService extends Service {
     private WindowManager wm;
     private WebView web;
     private View nativeBar;
+    private GeminiPanel gemini;
     private File queue;
     private boolean locked;
     private String appName = "desktop", appSeed = "", appTheme = "dark";
@@ -188,6 +189,24 @@ public class TouchBarService extends Service {
         }
     }
 
+    /** Abre el panel de Gemini encima de la barra (ventana de overlay con foco). */
+    void openGemini() {
+        ui.post(new Runnable() {
+            public void run() {
+                try {
+                    if (isLocked()) {
+                        Log.i(TAG, "Gemini: no se abre con el keyguard activo");
+                        return;
+                    }
+                    if (gemini == null) gemini = new GeminiPanel(TouchBarService.this, wm, queue);
+                    gemini.show();
+                } catch (Throwable t) {
+                    Log.w(TAG, "openGemini: " + t);
+                }
+            }
+        });
+    }
+
     /** El servicio tiene que ser de primer plano: lo arranca TouchBarActivity. */
     private void foreground() {
         try {
@@ -224,6 +243,7 @@ public class TouchBarService extends Service {
 
     /** Avisa a la barra del bloqueo; ella consulta auth() para no inventar el sensor. */
     private void pushLock(boolean lock) {
+        if (lock && gemini != null) gemini.hide();
         if (web == null) return;
         try {
             web.evaluateJavascript("if(window.TouchBar&&TouchBar.setLock){TouchBar.setLock(" + lock + ")}", null);
@@ -320,7 +340,8 @@ public class TouchBarService extends Service {
                 + "setVolume:function(v){H.volume(String(v))},"
                 + "setBrightness:function(v){H.bright(String(v))},"
                 + "setKeyboardBrightness:function(v){H.kbd(String(v))},"
-                + "askGemini:function(p){try{return H.ask(String(p))}catch(e){return '{\"ok\":false,\"error\":\"bridge\"}'}}"
+                + "gemini:function(){try{H.gemini()}catch(e){}},"
+                + "askGemini:function(p){try{return H.ask(String(p))}catch(e){return '{\"ok\":false,\"error\":\"bridge\"}'}},"
                 + "unlock:function(){try{H.unlock()}catch(e){}},"
                 + "auth:function(){try{return H.auth()}catch(e){return '{}'}},"
                 + "enroll:function(){try{return H.enroll()}catch(e){return '{\"ok\":false}'}},"
@@ -353,6 +374,10 @@ public class TouchBarService extends Service {
     @Override
     public void onDestroy() {
         ui.removeCallbacks(lockTick);
+        if (gemini != null) {
+            gemini.hide();
+            gemini = null;
+        }
         if (unlockRx != null) {
             try { unregisterReceiver(unlockRx); } catch (Throwable ignored) {}
             unlockRx = null;

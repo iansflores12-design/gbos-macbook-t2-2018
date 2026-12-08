@@ -436,6 +436,7 @@ const ICONS={
   close:'M6 6l8 8M14 6l-8 8',
   check:'M5 10.6 8.4 14 15 6.6',
   bolt:'M11 3.4 5.4 11H9l-1 5.6L14.6 9H11z',
+  spark:'M10 2.4l1.35 4.25L15.6 8l-4.25 1.35L10 13.6 8.65 9.35 4.4 8l4.25-1.35zM15.6 12.2l.65 1.95 1.95.65-1.95.65-.65 1.95-.65-1.95-1.95-.65 1.95-.65z',
   term:'M4.6 6.2l3 3.8-3 3.8M10.4 14h5',
   search:'M9 4.4a4.6 4.6 0 1 0 0 9.2 4.6 4.6 0 0 0 0-9.2M12.4 12.4 16.2 16.2',
   share:'M10 3.6v8.2M7.4 6.2 10 3.6l2.6 2.6M5.4 10.4v6h9.2v-6',
@@ -459,7 +460,7 @@ const ICONS={
   info:'M10 3.4a6.6 6.6 0 1 0 0 13.2 6.6 6.6 0 0 0 0-13.2M10 8.6v4.2M10 6.4h.01'
 };
 /* iconos rellenos: triángulo y barras de play/pausa se leen mal en trazo */
-const FILLED=new Set(['play','pause','prev','next','star','bolt','send']);
+const FILLED=new Set(['play','pause','prev','next','star','bolt','send','spark']);
 const ICON=n=>'<svg viewBox="0 0 20 20" aria-hidden="true"'+(FILLED.has(n)?' class="fill"':'')+'><path d="'+(ICONS[n]||'')+'"/></svg>';
 
 /* ------------------------------------------------------------------ *
@@ -511,7 +512,8 @@ const KEY={
   info:{icon:'info',cls:'text',act:'info',aria:'Información'},
   check:{icon:'check',cls:'filled',act:'check',aria:'Aceptar'},
   plus:{icon:'plus',cls:'tonal',act:'plus',aria:'Añadir'},
-  close:{icon:'close',cls:'text',act:'close',aria:'Cerrar'}
+  close:{icon:'close',cls:'text',act:'close',aria:'Cerrar'},
+  gemini:{icon:'spark',cls:'tonal',act:'gemini',aria:'Gemini'}
 };
 
 const P={
@@ -801,7 +803,10 @@ function renderLock(tb){
 
 function renderStrip(){
   const tb=$('#tb'); tb.textContent='';
-  if(state.lock){ renderLock(tb); return; }
+  /* el brillo de Gemini vive dentro de #tb y renderStrip vacía el contenedor:
+     se vuelve a crear para que setGeminiActive()/el audio sigan teniendo dónde pintar */
+  const glow=el('div','gemini-glow'); glow.id='geminiGlow'; tb.append(glow);
+  if(state.lock){ renderLock(tb); syncGeminiGlow(); return; }
   const left=el('div','seg'); left.append(keyNode('esc'),keyNode('fn')); tb.append(left);
 
   const mid=el('div','seg grow');
@@ -858,7 +863,7 @@ function renderStrip(){
     ['bright','kbd','vol'].forEach(t=>sg.append(sliderNode(t)));
     right.append(sg);
   }
-  right.append(keyNode('emoji'),keyNode('control'));
+  right.append(keyNode('gemini'),keyNode('emoji'),keyNode('control'));
   tb.append(right);
   const eb=$('#tb [data-id="emoji"]');
   if(eb){ eb.setAttribute('aria-pressed',String(state.emoji)); eb.classList.toggle('pressed',state.emoji); }
@@ -866,6 +871,7 @@ function renderStrip(){
   renderSuggestions();
   wireMedia();
   paintMedia();
+  syncGeminiGlow();
 }
 
 function renderSuggestions(){
@@ -996,6 +1002,11 @@ function doAction(id){
     renderStrip(); return;
   }
   switch(id){
+    case 'gemini':
+      state.geminiActive=true; syncGeminiGlow(); renderStrip();
+      HOST.call('gemini'); HOST.emit('gemini',{});
+      setTimeout(()=>{ state.geminiActive=false; syncGeminiGlow(); renderStrip(); },1200);
+      return;
     case 'emoji': state.emoji=!state.emoji; renderStrip(); return;
     case 'play':
       MEDIA.playing=!MEDIA.playing; state.playing=MEDIA.playing;
