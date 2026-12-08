@@ -20,7 +20,7 @@ gbos-gemini "Explain this in Spanish"
 
 - The Touch Bar overlay uses the embedded Google Sans Flex font and screen/keyboard backlight sliders.
 - `apps/icons/gbos-toolbox.svg` is the canonical vector icon; `tools/usb/brand-linuxhost-apk.sh` embeds it in a locally rebuilt host APK and signs with the local debug key.
-- The Linux rootfs overlay installs Google Sans Flex and a Fontconfig sans-serif preference, plus the same scalable SVG icon.
+- The Linux rootfs overlay installs Google Sans Flex, a Fontconfig sans-serif preference, the scalable SVG icon, and `gbos-app-icon` for copying an installed app's `Icon=` entry to another `.desktop` launcher.
 - Screen and keyboard backlight controls are sliders.
 - The keyboard slider only writes a real `/sys/class/leds/*kbd*` or `/sys/class/backlight/*kbd*` device.
 - Touch ID is not yet connected to a T2 SEP/HAL event; no unlock action is exposed as functional.
@@ -32,6 +32,14 @@ gbos-gemini "Explain this in Spanish"
 cd gbos/touchbar/host
 ./build.sh
 ```
+
+Copy a launcher icon after installing the new app:
+
+```sh
+gbos-app-icon org.gnome.Terminal ~/.local/share/applications/my-new-app.desktop
+```
+
+The target `.desktop` file must exist; the tool preserves its `Exec=` and other metadata and only replaces `Icon=`. Its user-level override is placed where the Linux app manager scans desktop entries.
 
 ## USB payload
 

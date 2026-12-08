@@ -44,11 +44,15 @@ mkdir -p "$TMP/unpacked/assets/icons"
 cp "$SVG" "$TMP/unpacked/assets/icons/gbos-toolbox.svg"
 (
   cd "$TMP/unpacked"
-  zip -X -q -r "$TMP/unsigned.apk" .
+  # The host app sets extractNativeLibs=false. Keep ELF libraries uncompressed and page-aligned,
+  # otherwise Android rejects it with INSTALL_FAILED_INVALID_APK while extracting native libs.
+  zip -X -q -r -9 "$TMP/unsigned.apk" . -x 'lib/x86_64/*.so'
+  zip -X -q -0 "$TMP/unsigned.apk" lib/x86_64/libgbos-wl.so
 )
 "$AAPT2" dump badging "$TMP/unsigned.apk" >/dev/null
+"$BT/zipalign" -f -P 16 4 "$TMP/unsigned.apk" "$TMP/aligned.apk"
 "$SIGNER" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --out "$TMP/gbos-linuxhost.apk" "$TMP/unsigned.apk"
+  --out "$TMP/gbos-linuxhost.apk" "$TMP/aligned.apk"
 "$SIGNER" verify --verbose "$TMP/gbos-linuxhost.apk" >/dev/null
 cp "$TMP/gbos-linuxhost.apk" "$APK.new"
 mv "$APK.new" "$APK"

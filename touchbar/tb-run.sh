@@ -15,9 +15,16 @@ N=$1
 G=/postinstall/gbos
 LOG=$G/logs/boot-$N/touchbar.txt
 PKG=org.gbos.touchbar
+cfgv() { sed -n "s/^$1=//p" "$G/gbos.cfg" 2>/dev/null | tail -n 1 | tr -d '\r'; }
+TOUCHBAR=${TOUCHBAR:-$(cfgv TOUCHBAR)}; TOUCHBAR=${TOUCHBAR:-1}
+TOUCHBAR_OVERLAY=${TOUCHBAR_OVERLAY:-$(cfgv TOUCHBAR_OVERLAY)}; TOUCHBAR_OVERLAY=${TOUCHBAR_OVERLAY:-0}
+TOUCHBAR_MODE=${TOUCHBAR_MODE:-$(cfgv TOUCHBAR_MODE)}; TOUCHBAR_MODE=${TOUCHBAR_MODE:-2}
+TOUCHBAR_EVERY=${TOUCHBAR_EVERY:-$(cfgv TOUCHBAR_EVERY)}; TOUCHBAR_EVERY=${TOUCHBAR_EVERY:-3}
+export TOUCHBAR TOUCHBAR_OVERLAY TOUCHBAR_MODE TOUCHBAR_EVERY
 
 exec >>"$LOG" 2>&1
 echo "== touchbar $(date) (boot $N)"
+echo "settings: touchbar=$TOUCHBAR overlay=$TOUCHBAR_OVERLAY mode=$TOUCHBAR_MODE every=$TOUCHBAR_EVERY"
 
 if [ "${TOUCHBAR:-1}" = 0 ]; then
   echo "TOUCHBAR=0: nada que abrir"

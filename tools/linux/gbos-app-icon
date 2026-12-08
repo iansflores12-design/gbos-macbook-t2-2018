@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Copy the Icon= entry from one installed Linux .desktop app to another."""
+import os
+import shutil
+import sys
+from pathlib import Path
+
+SEARCH_DIRS = [
+    Path.home() / ".local/share/applications",
+    Path("/usr/local/share/applications"),
+    Path("/usr/share/applications"),
+]
+
+def resolve(value):
+    p = Path(value).expanduser()
+    if p.is_file():
+        return p.resolve()
+    name = value if value.endswith(".desktop") else value + ".desktop"
+    for directory in SEARCH_DIRS:
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate.resolve()
+    raise FileNotFoundError(f"desktop entry not found: {value}")
+
+def icon_value(path):
+    in_entry = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if s == "[Desktop Entry]":
+            in_entry = True
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            in_entry = False
+        if in_entry and s.startswith("Icon="):
+            value = s.partition("=")[2].strip()
+            if value:
+                return value
+    raise ValueError(f"no Icon= field in {path}")
+
+def set_icon(path, value):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == "[Desktop Entry]"), None)
+    if start is None:
+        raise ValueError(f"missing [Desktop Entry] in {path}")
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("[") and lines[i].strip().endswith("]")), len(lines))
+    for i in range(start + 1, end):
+        if lines[i].strip().startswith("Icon="):
+            lines[i] = "Icon=" + value
+            break
+    else:
+        lines.insert(end, "Icon=" + value)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+def main():
+    if len(sys.argv) != 3:
+        print("usage: gbos-app-icon SOURCE.desktop TARGET.desktop", file=sys.stderr)
+        print("SOURCE can be a desktop filename, application id, or path.", file=sys.stderr)
+        return 2
+    source = resolve(sys.argv[1])
+    target = resolve(sys.argv[2])
+    if source == target:
+        print("source and target are the same file", file=sys.stderr)
+        return 2
+    icon = icon_value(source)
+    if not os.access(target, os.W_OK):
+        user_dir = Path.home() / ".local/share/applications"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        user_copy = user_dir / target.name
+        if target != user_copy.resolve():
+            shutil.copy2(target, user_copy)
+        target = user_copy
+    set_icon(target, icon)
+    print(f"Icon={icon} copied to {target}")
+    print("The Linux app manager will refresh its desktop-entry list; restart it if the icon is cached.")
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
