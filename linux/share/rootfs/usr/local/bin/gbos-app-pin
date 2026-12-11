@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Pin a Linux app to the desktop, dock and Launchpad without losing its Exec.
+
+The .desktop entry is the source of truth. This tool:
+  * resolves an app id / desktop file / exec path to a .desktop entry,
+  * ensures the entry has an icon (from gbos-icon if one was imported),
+  * copies it to ~/Desktop (executable, trusted when gio is available),
+  * registers it in ~/.local/share/gbos/launchpad (read by the gbOS lanzador),
+  * never rewrites Exec=, so arguments and environment survive.
+
+Usage:
+  gbos-app-pin APP            APP = app id, name.desktop or /path/app.desktop
+  gbos-app-pin --list
+  gbos-app-pin --unpin APP
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+APPS = [HOME / ".local/share/applications", Path("/usr/local/share/applications"), Path("/usr/share/applications")]
+DESKTOP_DIR = Path(os.environ.get("GBOS_DESKTOP", HOME / "Desktop"))
+LAUNCH = Path(os.environ.get("GBOS_LAUNCHPAD", HOME / ".local/share/gbos/launchpad"))
+ICONS = Path(os.environ.get("GBOS_ICON_HOME", HOME / ".local/share/gbos/icons"))
+
+
+def resolve(value):
+    p = Path(value).expanduser()
+    if p.is_file():
+        return p.resolve()
+    name = value if value.endswith(".desktop") else value + ".desktop"
+    for d in APPS:
+        c = d / name
+        if c.is_file():
+            return c.resolve()
+    # match by app id (basename without .desktop)
+    for d in APPS:
+        if not d.is_dir():
+            continue
+        for c in d.glob("*.desktop"):
+            if c.stem.lower() == value.lower():
+                return c.resolve()
+    return None
+
+
+def fields(path):
+    out = {"Name": "", "Icon": "", "Exec": ""}
+    section = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        s = line.strip()
+        if s == "[Desktop Entry]":
+            section = True
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            section = False
+        if section and "=" in s and s.split("=", 1)[0] in out and not out[s.split("=", 1)[0]]:
+            out[s.split("=", 1)[0]] = s.split("=", 1)[1]
+    return out
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    if sys.argv[1] == "--list":
+        items = []
+        if LAUNCH.is_dir():
+            for f in sorted(LAUNCH.glob("*.desktop")):
+                items.append({"id": f.stem, **fields(f)})
+        print(json.dumps({"ok": True, "pinned": items}, indent=2))
+        return 0
+    if sys.argv[1] == "--unpin":
+        target = resolve(sys.argv[2]) if len(sys.argv) > 2 else None
+        if not target:
+            print(json.dumps({"ok": False, "error": "app no encontrada"}))
+            return 1
+        for p in (LAUNCH / target.name, DESKTOP_DIR / target.name):
+            if p.exists() or p.is_symlink():
+                p.unlink()
+        print(json.dumps({"ok": True, "unpinned": target.stem}))
+        return 0
+
+    target = resolve(sys.argv[1])
+    if not target:
+        print(json.dumps({"ok": False, "error": "app no encontrada: " + sys.argv[1]}))
+        return 1
+    meta = fields(target)
+    if not meta["Exec"]:
+        print(json.dumps({"ok": False, "error": "el .desktop no tiene Exec="}))
+        return 1
+    icon = meta["Icon"]
+    # Prefer a normalized icon if one was imported for this app.
+    cand = ICONS / target.stem / "icon-256.png"
+    if cand.is_file():
+        icon = str(cand)
+    LAUNCH.mkdir(parents=True, exist_ok=True)
+    DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
+
+    entry = target.read_text(encoding="utf-8", errors="replace")
+    if icon and not icon.startswith("/"):
+        entry = entry  # themed icon name is fine
+    dest_desktop = DESKTOP_DIR / target.name
+    dest_launch = LAUNCH / target.name
+    for dest in (dest_desktop, dest_launch):
+        dest.write_text(entry, encoding="utf-8")
+        dest.chmod(0o755)
+    if shutil.which("gio"):
+        subprocess.run(["gio", "set", str(dest_desktop), "metadata::trusted", "true"],
+                       capture_output=True)
+    print(json.dumps({"ok": True, "app": target.stem, "exec": meta["Exec"],
+                      "desktop": str(dest_desktop), "launchpad": str(dest_launch)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

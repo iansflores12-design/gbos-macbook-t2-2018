@@ -1,0 +1,25 @@
+# gbOS86 — Touch Bar input and DRM nodes (t2linux)
+#
+# The Touch Bar digitizer must be usable by the bar renderer and by nothing
+# else: touches never reach the main display, never move the desktop cursor and
+# never steal keyboard focus.
+#
+# Identity calibration: the panel is 2170x60 and the digitizer reports that
+# range directly. No rotation, no inversion, no scaling.
+ACTION=="add|change", SUBSYSTEM=="input", ENV{ID_VENDOR_ID}=="05ac", \
+  ENV{ID_MODEL_ID}=="8302", \
+  ENV{LIBINPUT_CALIBRATION_MATRIX}="1 0 0 0 1 0", \
+  ENV{ID_INPUT_TOUCHPAD}="0", ENV{ID_INPUT_TOUCHSCREEN}="1", \
+  ENV{ID_INPUT_TABLET}="0", ENV{ID_INPUT_KEYBOARD}="0", \
+  TAG+="uaccess", MODE="0660", GROUP="input"
+
+# The OLED panel itself: no input, root-only, and marked so the compositor
+# (and any DRM enumeration) can exclude it from the desktop layout.
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="card[0-9]*", \
+  ATTRS{driver}=="appletbdrm", ENV{GBOS_TOUCHBAR}="1", TAG+="systemd", \
+  ENV{SYSTEMD_READY}="0", MODE="0660", GROUP="video"
+
+# Never autoload the HID keyboard profile for the desktop seat: the bar owns
+# these events. hid_appletb_kbd is loaded explicitly by touchbar/hw.sh.
+ACTION=="add", SUBSYSTEM=="hid", KERNEL=="0003:05AC:8302.*", \
+  ENV{GBOS_TOUCHBAR_HID}="1", TAG+="uaccess", MODE="0660", GROUP="input"

@@ -1138,6 +1138,21 @@ on post-fs-data
   if [ "${LINUX:-0}" = 1 ] && [ -x $G/linux/linuxd ]; then GBOS_LINUXD_START="    start gbos_linuxd"; log "hook: LINUX=1: linuxd starts at boot_completed"
   else GBOS_LINUXD_START=""; fi
   if [ "${SLOW_STICK:-0}" = 1 ]; then GBOS_STICK_QUIET_START="    start gbos_stick_quiet"; else GBOS_STICK_QUIET_START=""; fi
+  # Touch Bar isolation + watchdog: keep the 2170x60 OLED off the main
+  # compositor and recover it after suspend/lid/reload. TOUCHBAR_DRM_ISOLATE=0
+  # disables the pair; the bar itself still runs if TOUCHBAR=1.
+  if [ "${TOUCHBAR_DRM_ISOLATE:-1}" = 1 ] && [ -f $G/touchbar/isolation.sh ]; then
+    GBOS_TBISO_START="    start gbos_tbisolate"
+    GBOS_TBWATCH_START="    start gbos_tbwatchdog"
+    log "hook: Touch Bar isolation + watchdog enabled"
+  else GBOS_TBISO_START=""; GBOS_TBWATCH_START=""; fi
+  # Toolbox backend (root): the app only reads state.json and queues commands.
+  if [ "${TOOLBOX:-1}" = 1 ] && [ -f $G/toolbox/bin/gbos-toolboxd ]; then
+    GBOS_TOOLBOXD_START="    start gbos_toolboxd"; log "hook: Toolbox daemon enabled"
+  else GBOS_TOOLBOXD_START=""; fi
+  # Shared Android<->Linux space and battery-health charging policy.
+  if [ "${LINUX:-0}" = 1 ] && [ -f $G/linux/bridge.sh ]; then GBOS_BRIDGE_START="    start gbos_bridge"; else GBOS_BRIDGE_START=""; fi
+  if [ "${ADAPTIVE_CHARGING:-1}" = 1 ] && [ -f $G/power/charge.sh ]; then GBOS_CHARGE_START="    start gbos_charge"; else GBOS_CHARGE_START=""; fi
   cat > /tmp/sysinit/gbos.rc <<RC
 # Rotate at 1 MB: on this stick, data written past ~4 MB of a file that stays open never reaches
 # the FAT cluster chain before power-off (fsck: "size ... should at most be 4046848"). Rotating
@@ -1187,6 +1202,53 @@ service gbos_audiodiag /system/bin/sh -c "sleep 60; cd /proc/asound; ( head -n 3
 # host.sock service. The first extraction is logged to /data/gbos-linux/log/container.log and can take several minutes.
 # LINUX=1 in gbos.cfg starts this once at boot_completed.
 service gbos_linuxd /system/bin/sh /postinstall/gbos/linux/launch.sh
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+
+# Touch Bar isolation (2170x60): verifies the OLED connector is not the main
+# display. Without appletbdrm there is no connector and it reports status=absent.
+# Log: logs/boot-N/touchbar-isolation.txt
+service gbos_tbisolate /system/bin/sh /postinstall/gbos/touchbar/isolation.sh apply
+    setenv GBOS_TB_ISOLATION_LOG /postinstall/gbos/logs/boot-$N/touchbar-isolation.txt
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+# Touch Bar watchdog: connector present, native mode, renderer alive; re-arms
+# after suspend. Log: logs/boot-N/touchbar-watchdog.txt
+service gbos_tbwatchdog /system/bin/sh /postinstall/gbos/touchbar/watchdog.sh
+    setenv GBOS_TB_WATCHDOG_LOG /postinstall/gbos/logs/boot-$N/touchbar-watchdog.txt
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+
+# Toolbox backend: drains /data/user_de/10/org.gbos.toolbox/files/cmd and writes
+# /data/local/tmp/gbos-toolbox/state.json for the app. Log: toolboxd.log
+service gbos_toolboxd /system/bin/sh /postinstall/gbos/toolbox/bin/gbos-toolboxd
+    user root
+    group root
+    seclabel u:r:shell:s0
+    disabled
+
+# Android<->Linux shared folders (linuxd mounts them); this only records what
+# the container sees once it is running. Log: logs/boot-N/bridge.txt
+service gbos_bridge /system/bin/sh /postinstall/gbos/linux/bridge.sh check --wait
+    setenv GBOS_BRIDGE_LOG /postinstall/gbos/logs/boot-$N/bridge.txt
+    user root
+    group root
+    seclabel u:r:shell:s0
+    oneshot
+    disabled
+
+# Adaptive charging policy: applies once, then re-checks every 5 minutes so a
+# reboot, a resume or a manual full charge is respected. Never touches
+# brightness. Log: /data/local/tmp/gbos-charge.log
+service gbos_charge /system/bin/sh -c "sh /postinstall/gbos/power/charge.sh set health; while true; do sleep 300; sh /postinstall/gbos/power/charge.sh set health; done"
     user root
     group root
     seclabel u:r:shell:s0
@@ -1295,6 +1357,11 @@ $GBOS_STICK_QUIET_START
 $GBOS_POWERD_START
 $GBOS_DOCTOR_START
 $GBOS_LINUXD_START
+$GBOS_BRIDGE_START
+$GBOS_CHARGE_START
+$GBOS_TBISO_START
+$GBOS_TOOLBOXD_START
+$GBOS_TBWATCH_START
 $GBOS_TABLET_MODE_START
 $GBOS_SYSUPDATE_START
 $GBOS_SENSOR_TRIAL_START
@@ -1522,7 +1589,7 @@ service gbos_downloads /system/bin/sh /postinstall/gbos/downloads.sh $N
     oneshot
     disabled
 
-# Touch Bar física (hid_appletb_kbd, panel T2). Overlay en pantalla solo con TOUCHBAR_OVERLAY=1
+# Touch Bar física (hid_appletb_kbd, panel T2). Overlay en la pantalla principal solo con TOUCHBAR_OVERLAY=1
 # (entonces tb-run.sh arranca gbos_tbexec). TOUCHBAR=0 apaga todo. Logs: touchbar.txt y touchbar-hw.txt.
 service gbos_tbexec /system/bin/sh /postinstall/gbos/touchbar/tb-exec.sh $N
     user root

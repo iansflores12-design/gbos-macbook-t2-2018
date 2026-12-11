@@ -143,7 +143,7 @@ FILES="super.img super.layout hook.sh stick_fat.sh optimize.sh aidiag.sh native_
 [ -f "$G/gbos_fp" ] && FILES="$FILES gbos_fp"
 # The gbOS86 Updater app (updater-app/, docs/system-update.md): optional, installed by hook.sh at boot when present.
 [ -f "$G/gbos86-updater.apk" ] && FILES="$FILES gbos86-updater.apk"
-DIRS="firmware patched audio installer kmod modules surface ksu touchbar tools security"
+DIRS="firmware patched audio installer kmod modules surface ksu touchbar tools security toolbox power drivers branding"
 # Optional, used at boot when present: sensors/, camera/ (calibration extracted from the Windows tuning files,
 # stick only, never in git: read by installer/bin/ipu6-camera-bridge.sh), thermal/ (hook.sh's Latitude 7320
 # thermal config), display/ (hook.sh's Latitude 7320 adaptive-brightness overlay and panel curve). Without camera/
@@ -266,7 +266,7 @@ if [ "${ACTION:-install}" = quick-update ]; then
     [ $GBUI_ON = 1 ] && /tmp/gbui.bin progress "Updating changed files" $((_qu_n * 100 / _qu_tot)) "$_f" 2>/dev/null || true
     _qu_sync_file "$G/$_f" "/mnt/nsys/gbos/$_f"
   done
-  for _d in audio apps gbui linux firmware modules kmod touchbar tools security; do
+  for _d in audio apps gbui linux firmware modules kmod touchbar tools security toolbox power drivers branding; do
     _qu_n=$((_qu_n + 1))
     [ $GBUI_ON = 1 ] && /tmp/gbui.bin progress "Updating changed files" $((_qu_n * 100 / _qu_tot)) "$_d/" 2>/dev/null || true
     _qu_sync_dir "$G/$_d" "/mnt/nsys/gbos/$_d"

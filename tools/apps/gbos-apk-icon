@@ -1,0 +1,190 @@
+#!/system/bin/sh
+# gbOS86 — iconos de apps (Módulo 5)
+# ---------------------------------------------------------------------------
+#   gbos-apk-icon grab  PKG [--out DIR]     saca el icono de una app instalada
+#   gbos-apk-icon theme FILE OUT.svg [--tint RRGGBB]
+#   gbos-apk-icon probe FILE                imprime "ancho alto"
+#
+# `grab` usa `pm path` para localizar el APK y saca el icono con unzip (o
+# busybox unzip). Prefiere el PNG/WebP de mayor densidad; si la app sólo trae un
+# icono adaptativo (XML + foreground) devuelve el foreground y lo dice, en vez
+# de inventar un icono. Sale 0 con la ruta en la última línea, o 1 con el motivo.
+#
+# `theme` genera un SVG autocontenido (PNG en base64 + filtro) que pasa el icono
+# a monocromo con tinte: eso es lo que hace posible "iconos temáticos" sin
+# ImageMagick ni ffmpeg en el dispositivo.
+# ---------------------------------------------------------------------------
+set -u
+
+say() { echo "$*" >&2; }
+die() { echo "error: $*" >&2; exit 1; }
+
+unzip_bin() {
+  if command -v unzip >/dev/null 2>&1; then echo unzip
+  elif command -v busybox >/dev/null 2>&1; then echo "busybox unzip"
+  else return 1; fi
+}
+
+b64_bin() {
+  if command -v base64 >/dev/null 2>&1; then echo base64
+  elif command -v busybox >/dev/null 2>&1; then echo "busybox base64"
+  else return 1; fi
+}
+
+# "ancho alto" leyendo la cabecera PNG (IHDR) o WebP (VP8X/VP8L/VP8)
+probe() {
+  f=$1
+  [ -s "$f" ] || return 1
+  magic=$(od -An -tx1 -N4 "$f" 2>/dev/null | tr -d ' \n')
+  if [ "$magic" = "89504e47" ]; then
+    # od cambia de línea según la plataforma: normalizo y leo 8 bytes de golpe
+    vals=$(od -An -tu1 -j16 -N8 "$f" 2>/dev/null | tr -s ' \n' ' ')
+    set -- $vals
+    [ $# -eq 8 ] || return 1
+    w=$(( $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 ))
+    h=$(( $5 * 16777216 + $6 * 65536 + $7 * 256 + $8 ))
+    echo "$w $h"; return 0
+  fi
+  if [ "${magic#52494646}" != "$magic" ]; then            # RIFF....WEBP
+    fourcc=$(od -An -c -j12 -N4 "$f" 2>/dev/null | tr -d ' \n')
+    case "$fourcc" in
+      VP8X)
+        vals=$(od -An -tu1 -j24 -N6 "$f" 2>/dev/null | tr -s ' \n' ' ')
+        set -- $vals
+        [ $# -eq 6 ] || return 1
+        echo "$(( $1 + $2 * 256 + $3 * 65536 + 1 )) $(( $4 + $5 * 256 + $6 * 65536 + 1 ))"
+        return 0 ;;
+      VP8L)
+        b=$(od -An -tu1 -j21 -N4 "$f" 2>/dev/null | tr -s ' \n' ' ')
+        set -- $b
+        [ $# -eq 4 ] || return 1
+        v=$(( $1 + $2 * 256 + $3 * 65536 + $4 * 16777216 ))
+        echo "$(( (v % 16384) + 1 )) $(( ((v / 16384) % 16384) + 1 ))"; return 0 ;;
+      *) : ;;
+    esac
+  fi
+  return 1
+}
+
+pick_entry() {
+  # orden de preferencia: mipmap ic_launcher por densidad, luego cualquier
+  # ic_launcher, luego foreground, luego un png/webp con "icon" en el nombre
+  list=$1
+  for pat in \
+    'res/mipmap-xxxhdpi.*/ic_launcher\.\(png\|webp\)$' \
+    'res/mipmap-xxhdpi.*/ic_launcher\.\(png\|webp\)$' \
+    'res/mipmap-xhdpi.*/ic_launcher\.\(png\|webp\)$' \
+    'res/mipmap.*/ic_launcher\.\(png\|webp\)$' \
+    'res/drawable.*/ic_launcher\.\(png\|webp\)$' \
+    'ic_launcher\.\(png\|webp\)$'
+  do
+    m=$(printf '%s\n' "$list" | grep -i "$pat" | head -n 1)
+    [ -n "$m" ] && { printf '%s' "$m"; return 0; }
+  done
+  m=$(printf '%s\n' "$list" | grep -i 'ic_launcher_foreground\.\(png\|webp\)$' | head -n 1)
+  [ -n "$m" ] && { printf '%s' "$m"; return 0; }
+  m=$(printf '%s\n' "$list" | grep -iE 'icon.*\.(png|webp)$' | head -n 1)
+  [ -n "$m" ] && { printf '%s' "$m"; return 0; }
+  return 1
+}
+
+grab() {
+  pkg=$1; out=$2
+  case "$pkg" in ''|*[!a-zA-Z0-9._]*) die "paquete inválido" ;; esac
+  command -v pm >/dev/null 2>&1 || die "no hay pm en este sistema"
+
+  apk=$(pm path "$pkg" 2>/dev/null | sed -n 's/^package://p' | head -n 1)
+  [ -n "${apk:-}" ] && [ -f "$apk" ] || die "no encuentro el APK de $pkg (¿está instalada para el usuario 0?)"
+
+  uz=$(unzip_bin) || die "hace falta unzip o busybox"
+  list=$($uz -l "$apk" 2>/dev/null | awk '{print $4}' | grep -E '\.(png|webp)$')
+  [ -n "${list:-}" ] || die "el APK no contiene iconos en PNG/WebP (sólo recursos XML)"
+
+  entry=$(pick_entry "$list") || die "no reconozco el icono de $pkg"
+  mkdir -p "$out" || die "no puedo crear $out"
+  ext=${entry##*.}
+  tmp="$out/.$pkg.$ext"
+  $uz -p "$apk" "$entry" > "$tmp" 2>/dev/null || die "no pude extraer $entry"
+  [ -s "$tmp" ] || die "extracción vacía de $entry"
+
+  dims=$(probe "$tmp" || true)
+  set -- ${dims:-0 0}
+  w=$1; h=$2
+  if [ "${w:-0}" -lt 32 ] || [ "${h:-0}" -lt 32 ]; then
+    # un PNG diminuto no sirve como icono; busca el mayor del APK
+    best=; bestpx=0
+    for e in $(printf '%s\n' "$list" | grep -iE '(launcher|icon|logo)' | head -n 40); do
+      $uz -p "$apk" "$e" > "$tmp.cand" 2>/dev/null || continue
+      d=$(probe "$tmp.cand" || true); set -- ${d:-0 0}
+      px=$(( ${1:-0} * ${2:-0} ))
+      [ "$px" -gt "$bestpx" ] && { best=$e; bestpx=$px; }
+    done
+    if [ -n "${best:-}" ] && [ "$bestpx" -gt 0 ]; then
+      entry=$best; ext=${entry##*.}
+      $uz -p "$apk" "$entry" > "$tmp" 2>/dev/null
+      dims=$(probe "$tmp" || true); set -- ${dims:-0 0}; w=$1; h=$2
+    fi
+  fi
+  rm -f "$tmp.cand" 2>/dev/null
+
+  kind=png; [ "$ext" = webp ] && kind=webp
+  final="$out/$pkg.$kind"
+  mv -f "$tmp" "$final" 2>/dev/null || die "no pude guardar en $out"
+  chmod 0644 "$final" 2>/dev/null
+  echo "$entry $w $h $kind" >&2
+  echo "$final"
+}
+
+theme() {
+  src=$1; dst=$2; tint=${3:-C9BFFF}
+  [ -s "$src" ] || die "no existe $src"
+  b64=$(b64_bin) || die "hace falta base64 o busybox"
+  mime=image/png
+  case "$src" in *.webp) mime=image/webp ;; esac
+  [ -n "${dst%/*}" ] && mkdir -p "${dst%/*}" 2>/dev/null
+  # feColorMatrix: cada canal de salida = tinte * luminancia del original, así
+  # que se conserva el sombreado y el alfa (el fondo transparente sigue
+  # transparente). No es un icono adaptativo real: es un tinte monocromo.
+  rgb=$(printf '%s' "$tint" | tr 'A-F' 'a-f' | sed 's/^\(..\)\(..\)\(..\)$/\1 \2 \3/')
+  set -- $rgb
+  coef=$(awk -v r="0x$1" -v g="0x$2" -v b="0x$3" 'BEGIN{
+    fr=r/255; fg=g/255; fb=b/255;
+    printf "%.4f %.4f %.4f 0 0 %.4f %.4f %.4f 0 0 %.4f %.4f %.4f 0 0 0 0 0 1 0",
+      fr*0.2126, fr*0.7152, fr*0.0722, fg*0.2126, fg*0.7152, fg*0.0722,
+      fb*0.2126, fb*0.7152, fb*0.0722 }')
+  {
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">\n'
+    printf '<defs><filter id="m" color-interpolation-filters="sRGB">'
+    printf '<feColorMatrix type="matrix" values="%s"/>' "$coef"
+    printf '</filter></defs>\n'
+    printf '<image width="256" height="256" filter="url(#m)" preserveAspectRatio="xMidYMid meet" '
+    printf 'xlink:href="data:%s;base64,' "$mime"
+    $b64 < "$src" | tr -d '\n'
+    printf '" xmlns:xlink="http://www.w3.org/1999/xlink"/>\n</svg>\n'
+  } > "$dst"
+  [ -s "$dst" ] || die "no pude escribir $dst"
+  echo "$dst"
+}
+
+cmd=${1:-}
+shift 2>/dev/null || true
+case "$cmd" in
+  grab)
+    pkg=${1:-}; shift 2>/dev/null || true
+    out=${GBOS_ICON_VAULT:-/data/local/tmp/gbos-toolbox/icons}
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --out) out=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    grab "$pkg" "$out" ;;
+  theme)
+    theme "${1:-}" "${2:-}" "${3:-C9BFFF}" ;;
+  probe)
+    f=${1:-}; d=$(probe "$f") || die "formato de imagen no reconocido"
+    echo "$d" ;;
+  *)
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2 ;;
+esac

@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""gbOS icon manager — import, normalize and persist app icons.
+
+Icons live in ~/.local/share/gbos/icons/<app>/ (never in ~/.cache, so cache
+cleaning cannot delete them) and are exported to the hicolor theme so the
+launcher, dock, window manager and Touch Bar all find the same file.
+
+Formats:
+  .png .webp .jpg/.jpeg  decoded with ffmpeg (or kept as-is if absent)
+  .ico                   largest entry extracted (PNG or 32-bit BMP)
+  .svg                   kept as vector; rasterized if rsvg-convert/inkscape
+
+Usage:
+  gbos-icon import FILE [--name NAME] [--app ID] [--desktop PATH]
+  gbos-icon list
+  gbos-icon remove ID
+  gbos-icon path ID [--size N]
+"""
+import argparse
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = Path(os.environ.get("GBOS_ICON_HOME", HOME / ".local/share/gbos/icons"))
+HICOLOR = Path(os.environ.get("GBOS_HICOLOR", HOME / ".local/share/icons/hicolor"))
+SIZES = (1024, 512, 256, 128, 64, 48, 32)
+
+
+def sh(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def ensure(path):
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def ico_to_png(src, dst):
+    """Extract the largest image from an .ico (PNG or 32-bit BMP entry)."""
+    data = Path(src).read_bytes()
+    if len(data) < 6 or data[:4] != b"\x00\x00\x01\x00":
+        raise ValueError("not an ICO file")
+    count = struct.unpack_from("<H", data, 4)[0]
+    best = None
+    for i in range(count):
+        off = 6 + i * 16
+        w, h = data[off], data[off + 1]
+        size, offset = struct.unpack_from("<II", data, off + 8)
+        area = (w or 256) * (h or 256)
+        if best is None or area > best[0]:
+            best = (area, size, offset)
+    if not best:
+        raise ValueError("empty ICO")
+    _, size, offset = best
+    blob = data[offset:offset + size]
+    if blob[:8] == b"\x89PNG\r\n\x1a\n":
+        Path(dst).write_bytes(blob)
+        return True
+    # BMP entry: BITMAPINFOHEADER (40 bytes), BGRA bottom-up, then AND mask.
+    if len(blob) < 40:
+        raise ValueError("truncated BMP entry")
+    hdr = struct.unpack_from("<IiiHHIIiiII", blob, 0)
+    width, height = hdr[1], abs(hdr[2]) // 2
+    bpp = hdr[4]          # biBitCount (index 4; 5 is biCompression)
+    if bpp not in (32, 24):
+        raise ValueError("unsupported ICO bit depth %d" % bpp)
+    stride = ((width * bpp + 31) // 32) * 4   # BMP rows are 4-byte aligned
+    pix = blob[40:40 + stride * height]
+    rows = []
+    alpha_used = bpp == 32
+    for y in range(height - 1, -1, -1):  # BMP is bottom-up
+        row = pix[y * stride:(y + 1) * stride]
+        out = bytearray()
+        for x in range(width):
+            if bpp == 32:
+                b, g, r, a = row[x * 4:x * 4 + 4]
+                if a:
+                    alpha_used = True
+            else:
+                b, g, r = row[x * 3:x * 3 + 3]
+                a = 255
+            out += bytes((r, g, b, a))
+        rows.append(bytes(out))
+    if bpp == 32 and not alpha_used:
+        # Some encoders zero the alpha channel; treat the icon as opaque.
+        rows = [bytes(b if (i % 4) != 3 else 255 for i, b in enumerate(r)) for r in rows]
+    # Write a PNG with zlib (no PIL dependency).
+    import zlib
+    raw = b"".join(b"\x00" + r for r in rows)
+
+    def chunk(tag, payload):
+        body = tag + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    png = (b"\x89PNG\r\n\x1a\n" +
+           chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) +
+           chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+    Path(dst).write_bytes(png)
+    return True
+
+
+def rasterize(src, dst):
+    """Any raster source -> PNG at dst, using the first available tool."""
+    ext = Path(src).suffix.lower()
+    if ext == ".ico":
+        return ico_to_png(src, dst)
+    if ext == ".png":
+        shutil.copy2(src, dst)
+        return True
+    if shutil.which("ffmpeg"):
+        r = sh(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-frames:v", "1", str(dst)])
+        return r.returncode == 0
+    if shutil.which("convert"):
+        r = sh(["convert", str(src), str(dst)])
+        return r.returncode == 0
+    return False
+
+
+def rasterize_svg(src, dst, size):
+    for tool in (["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(dst), str(src)],
+                 ["inkscape", str(src), "--export-type=png", "--export-filename=" + str(dst),
+                  "-w", str(size), "-h", str(size)]):
+        if shutil.which(tool[0]):
+            r = sh(tool)
+            if r.returncode == 0 and Path(dst).exists():
+                return True
+    return False
+
+
+def export_size(master, app, size):
+    dst_dir = ensure(HICOLOR / f"{size}x{size}" / "apps")
+    dst = dst_dir / f"{app}.png"
+    if shutil.which("ffmpeg"):
+        r = sh(["ffmpeg", "-v", "error", "-y", "-i", str(master),
+                "-vf", f"scale={size}:{size}:flags=lanczos", "-pix_fmt", "rgba", str(dst)])
+        if r.returncode == 0:
+            return dst
+    shutil.copy2(master, dst)
+    return dst
+
+
+def set_desktop_icon(desktop, icon_path):
+    p = Path(desktop)
+    if not p.is_file():
+        return False
+    lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+    start = next((i for i, l in enumerate(lines) if l.strip() == "[Desktop Entry]"), None)
+    if start is None:
+        return False
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].strip().startswith("[") and lines[i].strip().endswith("]")), len(lines))
+    for i in range(start + 1, end):
+        if lines[i].startswith("Icon="):
+            lines[i] = "Icon=" + str(icon_path)
+            break
+    else:
+        lines.insert(end, "Icon=" + str(icon_path))
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return True
+
+
+def cmd_import(a):
+    src = Path(a.file).expanduser()
+    if not src.is_file():
+        print(json.dumps({"ok": False, "error": "no existe %s" % src}))
+        return 1
+    app = (a.app or src.stem).strip().replace(" ", "-").lower()
+    name = a.name or src.stem
+    d = ensure(ROOT / app)
+    (d / ("source" + src.suffix.lower())).write_bytes(src.read_bytes())
+
+    master = d / "icon-1024.png"
+    ok = False
+    if src.suffix.lower() == ".svg":
+        # keep vector; rasterize if a tool exists
+        shutil.copy2(src, d / "icon.svg")
+        ok = rasterize_svg(src, master, 1024)
+        if not ok:
+            # write the SVG as the canonical source and point Icon= at it
+            (d / "meta.json").write_text(json.dumps({
+                "app": app, "name": name, "source": src.suffix.lower(),
+                "vector": str(d / "icon.svg"), "sizes": [],
+                "imported": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
+            }, indent=2), encoding="utf-8")
+            if a.desktop:
+                set_desktop_icon(a.desktop, d / "icon.svg")
+            print(json.dumps({"ok": True, "app": app, "vector": str(d / "icon.svg"),
+                              "sizes": [], "note": "sin rasterizador: se usa el SVG"}))
+            return 0
+    else:
+        ok = rasterize(src, master)
+    if not ok or not master.exists():
+        print(json.dumps({"ok": False, "error": "no pude convertir %s" % src.suffix}))
+        return 1
+
+    sizes = []
+    for size in SIZES:
+        try:
+            p = export_size(master, app, size)
+            sizes.append(str(p))
+        except Exception:
+            pass
+    meta = {
+        "app": app, "name": name, "source": src.suffix.lower(),
+        "master": str(master), "sizes": sizes,
+        "imported": __import__("time").strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    touched = set_desktop_icon(a.desktop, ROOT / app / "icon-256.png") if a.desktop else False
+    if shutil.which("gtk-update-icon-cache"):
+        sh(["gtk-update-icon-cache", "-f", "-t", str(HICOLOR)])
+    if shutil.which("update-desktop-database"):
+        sh(["update-desktop-database", str(HOME / ".local/share/applications")])
+    print(json.dumps({"ok": True, "app": app, "sizes": len(sizes), "vector": False,
+                      "desktop_updated": touched, "stored": str(d)}))
+    return 0
+
+
+def cmd_list(_):
+    items = []
+    if ROOT.is_dir():
+        for d in sorted(ROOT.iterdir()):
+            m = d / "meta.json"
+            if m.is_file():
+                try:
+                    items.append(json.loads(m.read_text(encoding="utf-8")))
+                except Exception:
+                    pass
+    print(json.dumps({"ok": True, "icons": items}))
+    return 0
+
+
+def cmd_remove(a):
+    d = ROOT / a.id
+    if not d.is_dir():
+        print(json.dumps({"ok": False, "error": "no existe"}))
+        return 1
+    shutil.rmtree(d)
+    for size in SIZES:
+        p = HICOLOR / f"{size}x{size}" / "apps" / f"{a.id}.png"
+        if p.exists():
+            p.unlink()
+    print(json.dumps({"ok": True, "removed": a.id}))
+    return 0
+
+
+def cmd_path(a):
+    d = ROOT / a.id
+    size = a.size or 256
+    p = d / f"icon-{size}.png"
+    print(str(p if p.exists() else d / "icon-1024.png"))
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="gbOS icon manager")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("import")
+    p.add_argument("file")
+    p.add_argument("--name")
+    p.add_argument("--app")
+    p.add_argument("--desktop")
+    p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("list"); p.set_defaults(fn=cmd_list)
+    p = sub.add_parser("remove"); p.add_argument("id"); p.set_defaults(fn=cmd_remove)
+    p = sub.add_parser("path"); p.add_argument("id"); p.add_argument("--size", type=int); p.set_defaults(fn=cmd_path)
+    a = ap.parse_args()
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

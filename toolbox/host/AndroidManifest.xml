@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- gbOS86 Toolbox: native views (no WebView). It reads state.json and appends
+     commands to a queue; all privileged work happens in gbos-toolboxd (root).
+     This package holds no permissions, so it cannot touch hardware itself. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.gbos.toolbox"
+    android:versionCode="2"
+    android:versionName="2.0">
+
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="33" />
+
+    <application
+        android:label="Toolbox"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="false"
+        android:theme="@style/ToolboxTheme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

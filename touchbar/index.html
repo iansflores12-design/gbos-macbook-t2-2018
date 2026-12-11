@@ -403,7 +403,11 @@ function systemColor(){
   if(b&&hexToRgb(b)) return {hex:b,src:'host'};
   return {hex:'#7C4DFF',src:'M3 por defecto'};
 }
-const state={app:'desktop',seed:'#7C4DFF',src:'',dark:true,fn:false,emoji:false,playing:true,volume:60,bright:100,kbd:0,kbdAvailable:false,unlock:false,lock:false,auth:{locked:false,secure:false,hardware:false,enrolled:false},geminiActive:false,suggest:[]};
+const state={app:'desktop',seed:'#7C4DFF',src:'',dark:true,fn:false,emoji:false,playing:true,volume:60,bright:100,kbd:0,kbdAvailable:false,unlock:false,lock:false,auth:{locked:false,secure:false,hardware:false,enrolled:false},geminiActive:false,suggest:[],
+/* preferencias del usuario (Toolbox): píldoras visibles, accesos del estado
+   Escritorio y modo Touch-Only. Se persisten en el daemon y se empujan aquí
+   por query (?pills=, ?touchonly=) o con TouchBar.setPrefs(). */
+prefs:{pills:['bright','vol','kbd'],shortcuts:[],touchOnly:false}};
 
 function applyScheme(){
   const vars=scheme(state.seed,state.dark);
@@ -829,6 +833,20 @@ function renderStrip(){
     /* sugerencias del autocorrector: siempre las primeras de la barra, como en el Mac */
     const sg=el('div','grp suggest'); sg.id='sugg';
     if((state.suggest||[]).length) mid.append(sg);
+    /* accesos del estado Escritorio configurados en Toolbox (solo si los hay) */
+    if(state.app==='desktop' && !state.prefs.touchOnly && (state.prefs.shortcuts||[]).length){
+      const grp=el('div','grp');
+      state.prefs.shortcuts.slice(0,6).forEach(s=>{
+        const b=el('button','k text'); b.type='button';
+        b.append(document.createTextNode(s.icon||'▸'));
+        const lbl=el('span','lbl hide-sm',s.label||'App'); b.append(lbl);
+        b.setAttribute('aria-label','Abrir '+(s.label||s.exec||''));
+        b.title=s.label||s.exec||'';
+        b.addEventListener('click',()=>{ HOST.call('launch',s.exec||''); HOST.emit('launch',{target:s.exec||''}); });
+        grp.append(b);
+      });
+      mid.append(grp);
+    }
     P[state.app].groups.forEach(g=>{
       if(g.kind==='suggest') return; /* una sola fila, dibujada arriba */
       if(g.kind==='media'){
@@ -846,8 +864,13 @@ function renderStrip(){
       }
       if(g.kind==='slider'){
         const sg=el('div','grp sliders');
-        (g.which||['vol']).forEach(t=>sg.append(sliderNode(t)));
-        mid.append(sg); return;
+        /* Toolbox puede reducir las píldoras del Escritorio; fuera del
+           Escritorio la barra conserva el perfil completo de la app. */
+        let which=g.which||['vol'];
+        if(state.app==='desktop') which=which.filter(t=>state.prefs.pills.indexOf(t)>=0);
+        which.forEach(t=>sg.append(sliderNode(t)));
+        if(which.length) mid.append(sg);
+        return;
       }
       const grp=el('div','grp'+(g.kind==='connected'?'':' flat'));
       g.keys.forEach(id=>grp.append(keyNode(id)));
@@ -1063,6 +1086,20 @@ function syncGeminiGlow(){
 }
 window.TouchBar={
   setApp, setSuggestions, setMedia,
+  /* Glow de Gemini controlado por el panel (idle|ready|thinking|talking|error). */
+  setGeminiState(mode){
+    state.geminiState=mode||'idle';
+    const b=document.querySelector('[data-id="gemini"]');
+    if(b){ b.dataset.state=state.geminiState; b.classList.toggle('glow', state.geminiState!=='idle'); }
+  },
+  /* Preferencias del usuario: píldoras, accesos y modo Touch-Only. */
+  setPrefs(o){
+    if(!o) return;
+    if(Array.isArray(o.pills)) state.prefs.pills=o.pills.filter(p=>['bright','vol','kbd'].indexOf(p)>=0);
+    if(Array.isArray(o.shortcuts)) state.prefs.shortcuts=o.shortcuts.slice(0,6);
+    if(typeof o.touchOnly==='boolean') state.prefs.touchOnly=o.touchOnly;
+    renderStrip();
+  },
   setColor(hex){ if(hex&&hexToRgb(hex)){ state.seed=hex; state.src='host'; applyScheme(); } },
   setTheme(dark){ state.dark=!!dark; applyScheme(); },
   setVolume(v){ applyVol(v); renderStrip(); },
@@ -1092,6 +1129,14 @@ else if(params.get('theme')==='auto'&&window.matchMedia) state.dark=window.match
 document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&state.emoji){ state.emoji=false; renderStrip(); } });
 applyScheme();
 applyBright(state.bright); applyVol(state.volume);
+/* Preferencias empaquetadas por touchbar.sh desde el daemon de Toolbox. */
+try{
+  const pl=params.get('pills');
+  if(pl) state.prefs.pills=pl.split(',').filter(p=>['bright','vol','kbd'].indexOf(p)>=0);
+  if(params.get('touchonly')==='1') state.prefs.touchOnly=true;
+  const sc=params.get('shortcuts');
+  if(sc) state.prefs.shortcuts=JSON.parse(decodeURIComponent(sc)).slice(0,6);
+}catch(_){}
 setApp(params.get('app')||(window.gbosTouchBar&&window.gbosTouchBar.app)||'desktop');
 syncGeminiGlow();
 requestAnimationFrame(mediaTick);

@@ -4,10 +4,17 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
@@ -20,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -31,6 +39,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.Locale;
 
 /**
  * Panel de Gemini de la Touch Bar.
@@ -43,6 +52,10 @@ import java.io.FileInputStream;
  * La clave NO vive aquí: tb-exec.sh (root) ejecuta gbos-gemini dentro de Linux
  * Toolbox, que lee ~/.config/gbos-gemini/config.json. Este panel solo escribe
  * la pregunta en la cola y espera el JSON de respuesta.
+ *
+ * Abajo corre una luz estilo lightbar de Chromebook: azul/rojo/amarillo/verde
+ * en movimiento mientras piensa, más rápida mientras escribe la respuesta y
+ * mientras la lee en voz alta.
  */
 final class GeminiPanel {
 
@@ -66,9 +79,17 @@ final class GeminiPanel {
     private TextView answer;
     private ScrollView answerScroll;
     private Button copy;
+    private Button read;
     private Button config;
     private Button send;
+    private GlowBar glow;
 
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private boolean ttsSpeaking;
+    private String pendingSpeech;
+
+    private int stateSeq;
     private volatile boolean cancelled;
     private volatile String currentId;
     private Thread worker;
@@ -92,20 +113,20 @@ final class GeminiPanel {
             root = build();
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                             | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                     android.graphics.PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.y = dp(24);
-            // El teclado empuja/recorta la ventana; la tarjeta está arriba para
-            // que el IME nunca la tape.
+            // La tarjeta llena la pantalla; el cuadro de texto está arriba para
+            // que el teclado nunca lo tape y la respuesta tiene el resto.
             lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                     | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE;
             wm.addView(root, lp);
             focusInput();
+            setState("ready");
             Log.i(TAG, "panel Gemini abierto");
         } catch (Throwable t) {
             Log.w(TAG, "no pude abrir Gemini: " + t);
@@ -118,6 +139,8 @@ final class GeminiPanel {
         cancelled = true;
         currentId = null;
         hideKeyboard();
+        stopSpeech();
+        setState("idle");
         if (root != null && wm != null) {
             try {
                 wm.removeView(root);
@@ -130,26 +153,41 @@ final class GeminiPanel {
         answer = null;
         answerScroll = null;
         copy = null;
+        read = null;
         config = null;
         send = null;
+        glow = null;
     }
 
     private View build() {
+        FrameLayout shell = new FrameLayout(ctx);
+        shell.setBackgroundColor(0xC40A0A0C);
+        shell.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                hide();
+            }
+        });
+
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(BG);
-        bg.setCornerRadius(dp(18));
+        bg.setCornerRadius(dp(24));
         bg.setStroke(dp(1), 0x33FFFFFF);
         card.setBackground(bg);
-        card.setPadding(dp(18), dp(14), dp(18), dp(12));
+        card.setPadding(dp(18), dp(16), dp(18), dp(30));
+        card.setClickable(true);
+        FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        cl.setMargins(dp(12), dp(16), dp(12), dp(14));
+        shell.addView(card, cl);
 
         // cabecera
         LinearLayout head = row();
         TextView title = new TextView(ctx);
         title.setText("Gemini");
         title.setTextColor(TEXT);
-        title.setTextSize(17);
+        title.setTextSize(20);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         head.addView(title);
         TextView sub = new TextView(ctx);
@@ -163,7 +201,7 @@ final class GeminiPanel {
         TextView close = new TextView(ctx);
         close.setText("×");
         close.setTextColor(MUTED);
-        close.setTextSize(24);
+        close.setTextSize(26);
         close.setGravity(Gravity.CENTER);
         close.setPadding(dp(10), 0, dp(4), 0);
         close.setOnClickListener(new View.OnClickListener() {
@@ -179,7 +217,7 @@ final class GeminiPanel {
         input.setHint("Pregunta, pega un texto o dicta…");
         input.setHintTextColor(0xFF777184);
         input.setTextColor(TEXT);
-        input.setTextSize(14);
+        input.setTextSize(15);
         input.setMinLines(2);
         input.setMaxLines(5);
         input.setGravity(Gravity.TOP | Gravity.START);
@@ -189,13 +227,13 @@ final class GeminiPanel {
         input.setImeOptions(EditorInfo.IME_ACTION_NONE);
         GradientDrawable ib = new GradientDrawable();
         ib.setColor(CARD);
-        ib.setCornerRadius(dp(12));
+        ib.setCornerRadius(dp(14));
         ib.setStroke(dp(1), 0x33FFFFFF);
         input.setBackground(ib);
         input.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        il.topMargin = dp(10);
+        il.topMargin = dp(12);
         card.addView(input, il);
 
         // acciones rápidas (las funciones de Gemini Nano, ahora en la nube)
@@ -246,22 +284,22 @@ final class GeminiPanel {
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)));
         card.addView(sendRow);
 
-        // respuesta
+        // conversación
         answerScroll = new ScrollView(ctx);
-        answerScroll.setVisibility(View.GONE);
         answer = new TextView(ctx);
-        answer.setTextColor(TEXT);
-        answer.setTextSize(13);
+        answer.setTextColor(MUTED);
+        answer.setTextSize(14);
         answer.setTextIsSelectable(true);
+        answer.setText("La respuesta aparece aquí.\n\nLa luz de abajo se mueve mientras Gemini piensa, escribe y habla.");
         GradientDrawable ab = new GradientDrawable();
         ab.setColor(CARD);
-        ab.setCornerRadius(dp(12));
+        ab.setCornerRadius(dp(14));
         answer.setBackground(ab);
-        answer.setPadding(dp(12), dp(10), dp(12), dp(10));
+        answer.setPadding(dp(14), dp(12), dp(14), dp(12));
         answerScroll.addView(answer);
         LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0);
-        al.topMargin = dp(8);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        al.topMargin = dp(10);
         card.addView(answerScroll, al);
 
         // pie
@@ -277,6 +315,15 @@ final class GeminiPanel {
         });
         copy.setVisibility(View.GONE);
         foot.addView(copy);
+        read = smallButton("Leer");
+        read.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                if (answer == null) return;
+                speak(answer.getText().toString());
+            }
+        });
+        read.setVisibility(View.GONE);
+        foot.addView(read);
         config = smallButton("Abrir Linux Toolbox");
         config.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -296,11 +343,12 @@ final class GeminiPanel {
         foot.addView(done);
         card.addView(foot);
 
-        LinearLayout shell = new LinearLayout(ctx);
-        shell.setOrientation(LinearLayout.VERTICAL);
-        shell.setPadding(dp(8), dp(4), dp(8), dp(4));
-        shell.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        glow = new GlowBar(ctx);
+        FrameLayout.LayoutParams gl = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        gl.gravity = Gravity.BOTTOM;
+        shell.addView(glow, gl);
+
         return shell;
     }
 
@@ -386,11 +434,18 @@ final class GeminiPanel {
                 + Integer.toString((int) (Math.random() * 0x7FFFFFF), 36);
         currentId = id;
         cancelled = false;
-        if (answerScroll != null) answerScroll.setVisibility(View.GONE);
+        stopSpeech();
+        if (answerScroll != null) answerScroll.setVisibility(View.VISIBLE);
         if (copy != null) copy.setVisibility(View.GONE);
+        if (read != null) read.setVisibility(View.GONE);
         if (config != null) config.setVisibility(View.GONE);
         if (send != null) send.setEnabled(false);
+        if (answer != null) {
+            answer.setText("");
+            answer.setTextColor(TEXT);
+        }
         setStatus("Pensando… se envía a Google con tu clave");
+        setState("thinking");
 
         CmdQueue.append(queue, "ask " + id + " " + prompt);
 
@@ -465,8 +520,7 @@ final class GeminiPanel {
             File f = new File(ext, id + ".json");
             if (f.exists()) return f;
         }
-        File tmp = new File("/data/local/tmp/gbos-gemini/" + id + ".json");
-        return tmp;
+        return new File("/data/local/tmp/gbos-gemini/" + id + ".json");
     }
 
     private void done() {
@@ -474,25 +528,53 @@ final class GeminiPanel {
         if (send != null) send.setEnabled(true);
     }
 
-    private void showAnswer(String text) {
+    private void showAnswer(final String text) {
         if (answer == null || answerScroll == null) return;
-        answer.setText(text);
+        answer.setTextColor(TEXT);
+        answer.setText("");
         answerScroll.setVisibility(View.VISIBLE);
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) answerScroll.getLayoutParams();
-        lp.height = dp(210);
-        answerScroll.setLayoutParams(lp);
         if (copy != null) copy.setVisibility(View.VISIBLE);
-        setStatus("Respuesta lista · toca Copiar y pégala donde quieras");
+        if (read != null) read.setVisibility(View.VISIBLE);
+        setStatus("Respuesta lista · Copiar o Leer");
+        setState("talking");
+
+        final int step = Math.max(1, text.length() / 180);
+        final int[] at = {0};
+        final Runnable[] tick = new Runnable[1];
+        tick[0] = new Runnable() {
+            public void run() {
+                if (cancelled || answer == null) return;
+                at[0] = Math.min(text.length(), at[0] + step);
+                answer.setText(text.substring(0, at[0]));
+                answerScroll.post(new Runnable() {
+                    public void run() {
+                        answerScroll.fullScroll(View.FOCUS_DOWN);
+                    }
+                });
+                if (at[0] < text.length()) {
+                    ui.postDelayed(tick[0], 14);
+                } else {
+                    // la luz sigue un momento, como si terminara de hablar
+                    setState("talking");
+                }
+            }
+        };
+        ui.post(tick[0]);
     }
 
     private void showError(String error, String where) {
         if (answer == null || answerScroll == null) return;
         String lower = error.toLowerCase();
+        answer.setTextColor(0xFFFFB4A9);
         answer.setText(error);
         answerScroll.setVisibility(View.VISIBLE);
-        LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) answerScroll.getLayoutParams();
-        lp.height = dp(120);
-        answerScroll.setLayoutParams(lp);
+        answerScroll.post(new Runnable() {
+            public void run() {
+                answerScroll.fullScroll(View.FOCUS_UP);
+            }
+        });
+        if (read != null) read.setVisibility(View.GONE);
+        if (copy != null) copy.setVisibility(View.VISIBLE);
         if (lower.contains("no api key") || lower.contains("no hay api") || lower.contains("api key")) {
             setStatus("Falta la clave. En Linux Toolbox ejecuta: gbos-gemini-set-key");
             if (config != null) config.setVisibility(View.VISIBLE);
@@ -505,11 +587,126 @@ final class GeminiPanel {
         if (!TextUtils.isEmpty(where)) {
             answer.append("\n\nConfig: " + where);
         }
+        setState("error");
     }
 
     private void setStatus(String s) {
         if (status != null) status.setText(s);
     }
+
+    /** Estado de la luz: idle, ready, thinking, talking, speaking, error. */
+    private void setState(final String mode) {
+        final String m = mode == null ? "idle" : mode;
+        stateSeq++;
+        final int seq = stateSeq;
+        if (ctx instanceof TouchBarService) {
+            ((TouchBarService) ctx).setGeminiState(m);
+        }
+        if (glow != null) glow.setMode(m);
+        long idleAfter = 0;
+        if ("talking".equals(m)) idleAfter = 1400;
+        else if ("error".equals(m)) idleAfter = 3000;
+        if (idleAfter > 0) {
+            ui.postDelayed(new Runnable() {
+                public void run() {
+                    if (seq == stateSeq && !ttsSpeaking) {
+                        stateSeq++;
+                        if (ctx instanceof TouchBarService) {
+                            ((TouchBarService) ctx).setGeminiState("idle");
+                        }
+                        if (glow != null) glow.setMode("idle");
+                    }
+                }
+            }, idleAfter);
+        }
+    }
+
+    /* ---------------- voz ---------------- */
+
+    private void speak(String text) {
+        if (TextUtils.isEmpty(text)) return;
+        if (tts == null) {
+            pendingSpeech = text;
+            initTts();
+            return;
+        }
+        if (!ttsReady) {
+            toast("La voz del sistema no está disponible");
+            return;
+        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gbos-gemini");
+        setState("speaking");
+    }
+
+    private void initTts() {
+        try {
+            tts = new TextToSpeech(ctx, new TextToSpeech.OnInitListener() {
+                public void onInit(int status) {
+                    TextToSpeech self = tts;
+                    if (self == null) return;
+                    if (status != TextToSpeech.SUCCESS) {
+                        Log.w(TAG, "TTS no disponible: " + status);
+                        pendingSpeech = null;
+                        return;
+                    }
+                    int r = self.setLanguage(new Locale("es", "ES"));
+                    ttsReady = r != TextToSpeech.LANG_MISSING_DATA
+                            && r != TextToSpeech.LANG_NOT_SUPPORTED;
+                    self.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        public void onStart(String id) {
+                            ttsSpeaking = true;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    setState("speaking");
+                                }
+                            });
+                        }
+
+                        public void onDone(String id) {
+                            ttsSpeaking = false;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    setState("idle");
+                                }
+                            });
+                        }
+
+                        public void onError(String id) {
+                            ttsSpeaking = false;
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    setState("idle");
+                                }
+                            });
+                        }
+                    });
+                    if (pendingSpeech != null) {
+                        String p = pendingSpeech;
+                        pendingSpeech = null;
+                        speak(p);
+                    } else if (!ttsReady) {
+                        Log.w(TAG, "TTS sin voz en español");
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            Log.w(TAG, "initTts: " + t);
+            toast("La voz del sistema no está disponible");
+        }
+    }
+
+    private void stopSpeech() {
+        ttsSpeaking = false;
+        pendingSpeech = null;
+        if (tts != null) {
+            try {
+                tts.stop();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /* ---------------- utilidades ---------------- */
 
     private String clipboard() {
         try {
@@ -601,6 +798,106 @@ final class GeminiPanel {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    /**
+     * Luz inferior tipo lightbar: una línea con los colores de Google y un halo
+     * que respira. Más rápida al pensar, al escribir y al hablar.
+     */
+    static final class GlowBar extends View {
+
+        private static final int[] COLORS = {
+                0xFF4285F4, 0xFFEA4335, 0xFFFBBC05, 0xFF34A853, 0xFF4285F4
+        };
+
+        private final Paint core = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Matrix shift = new Matrix();
+        private final android.animation.ValueAnimator anim;
+        private Shader shader;
+        private float phase;
+        private float pulse = .6f;
+        private String mode = "idle";
+
+        GlowBar(Context c) {
+            super(c);
+            setLayerType(LAYER_TYPE_SOFTWARE, null);
+            core.setStrokeWidth(dp(2.4f));
+            halo.setAlpha(105);
+            halo.setMaskFilter(new android.graphics.BlurMaskFilter(dp(12f),
+                    android.graphics.BlurMaskFilter.Blur.NORMAL));
+            anim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            anim.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            anim.setInterpolator(new android.view.animation.LinearInterpolator());
+            anim.addUpdateListener(new android.animation.ValueAnimator.AnimatorUpdateListener() {
+                public void onAnimationUpdate(android.animation.ValueAnimator a) {
+                    phase = (Float) a.getAnimatedValue();
+                    pulse = (float) (0.55 + 0.45 * (0.5 + 0.5 * Math.sin(phase * Math.PI * 2)));
+                    invalidate();
+                }
+            });
+            anim.setDuration(3000);
+            anim.start();
+        }
+
+        void setMode(String m) {
+            mode = m == null ? "idle" : m;
+            long d;
+            if ("speaking".equals(mode)) d = 800;
+            else if ("talking".equals(mode)) d = 1400;
+            else if ("thinking".equals(mode)) d = 2000;
+            else if ("error".equals(mode)) d = 1100;
+            else if ("ready".equals(mode)) d = 3600;
+            else d = 5200;
+            anim.cancel();
+            anim.setDuration(d);
+            anim.start();
+            invalidate();
+        }
+
+        private float level() {
+            if ("thinking".equals(mode)) return .62f;
+            if ("talking".equals(mode)) return .74f;
+            if ("speaking".equals(mode)) return .88f;
+            if ("error".equals(mode)) return .7f;
+            if ("ready".equals(mode)) return .4f;
+            return .22f;
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int ow, int oh) {
+            super.onSizeChanged(w, h, ow, oh);
+            if (w <= 0) return;
+            shader = new LinearGradient(0, 0, w, 0, COLORS, null, Shader.TileMode.REPEAT);
+            core.setShader(shader);
+            halo.setShader(shader);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (shader == null) return;
+            float w = getWidth();
+            float h = getHeight();
+            shift.setTranslate(phase * w, 0);
+            shader.setLocalMatrix(shift);
+            int a = (int) (255 * level() * (0.62f + 0.38f * pulse));
+            float y = h - dp(3f);
+            core.setAlpha(Math.min(255, a));
+            halo.setAlpha(Math.min(255, (int) (a * 0.55f)));
+            canvas.drawRect(0, y - dp(1.4f), w, y + dp(1.4f), core);
+            canvas.drawRect(0, y - dp(22), w, y, halo);
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            anim.cancel();
+            super.onDetachedFromWindow();
+        }
+
+        private float dp(float v) {
+            return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                    getResources().getDisplayMetrics());
         }
     }
 }

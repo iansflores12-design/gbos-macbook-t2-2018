@@ -211,6 +211,28 @@ while :; do
         gemini_ask "$gid" "$gp" &
         echo "gemini: solicitud en segundo plano"
         ;;
+      launch)
+        # Acceso de la barra: paquete Android o comando Linux.
+        tgt=$(printf '%s' "$rest" | sed 's/^ *//; s/ *$//')
+        case "$tgt" in
+          '')
+            echo "launch: vacío" ;;
+          */*|*' '*)
+            if [ -x "$LINUXD" ] && [ -d "$BASE/rootfs" ]; then
+              ( "$LINUXD" run -- /bin/sh -lc "$tgt" >/dev/null 2>&1 & )
+              echo "launch linux: $tgt"
+            else
+              echo "launch linux: Linux Toolbox no está instalado"
+            fi ;;
+          *)
+            if monkey -p "$tgt" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
+              echo "launch android: $tgt"
+            elif am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$tgt" >/dev/null 2>&1; then
+              echo "launch android: $tgt"
+            else
+              echo "launch: no encontré $tgt"
+            fi ;;
+        esac ;;
       media)
         act=${rest%% *}
         case "$act" in

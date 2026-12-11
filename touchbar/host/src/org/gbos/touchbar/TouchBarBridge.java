@@ -43,6 +43,14 @@ public class TouchBarBridge {
     @JavascriptInterface
     public void key(String id) { queue("key " + id); }
 
+    /** Abre una app del sistema o un comando Linux desde un acceso de la barra. */
+    @JavascriptInterface
+    public void launch(String target) {
+        if (target == null) return;
+        String clean = target.replace('\n', ' ').replace('\r', ' ').trim();
+        if (!clean.isEmpty()) queue("launch " + clean);
+    }
+
     @JavascriptInterface
     public void text(String t) { queue("text " + t); }
 

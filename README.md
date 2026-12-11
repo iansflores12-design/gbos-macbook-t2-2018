@@ -33,14 +33,24 @@ The key stays in `$HOME/.config/gbos-gemini/config.json` inside the Linux home. 
 - The Linux rootfs overlay installs Google Sans Flex, a Fontconfig sans-serif preference, the scalable SVG icon, and `gbos-app-icon` for copying an installed app's `Icon=` entry to another `.desktop` launcher.
 - Screen and keyboard backlight controls are sliders.
 - The keyboard slider only writes a real `/sys/class/leds/*kbd*` or `/sys/class/backlight/*kbd*` device.
-- Touch ID is not yet connected to a T2 SEP/HAL event; no unlock action is exposed as functional.
+- Touch ID enrollment/unlock goes through `security/fingerprint.sh` (T2 SEP via `t2_sep_transport`) and reports `hardware:false` honestly when the SEP is not reachable; PIN remains the fallback. Face unlock (`security/faceid.py`) is a local camera descriptor with no liveness detection — see `docs/LIMITATIONS.md`.
 - Gemini in the Touch Bar uses the cloud key from Linux Toolbox: see **Gemini in the Touch Bar** above. The signed Nano/AICore service is not used.
+
+## Toolbox, Touch Bar isolation, biometrics and updates
+
+- `toolbox/host/src` is the native Toolbox (Android views, Material 3 from the system's dynamic colours, no WebView); `toolbox/host/build.sh` builds `apps/gbos-toolbox.apk`. `toolbox/app` is the old HTML version, kept as a browser demo. All privileged work is done by the root daemon `toolbox/bin/gbos-toolboxd`, which only executes a validated command queue and writes `state.json` (0644) — see `docs/TOOLBOX.md`.
+- The OLED stays off the main compositor: `touchbar/panel.conf` (2170×60) + `touchbar/isolation.sh` + `touchbar/watchdog.sh`, started by `gbos_tbisolate`/`gbos_tbwatchdog` when `TOUCHBAR_DRM_ISOLATE=1`.
+- Drivers (audio/camera/input/audit) live in `drivers/`; the audit excludes Wi-Fi and its baseline report is `docs/DRIVERS-AUDIT.md`.
+- Linux apps: `linux/integration.sh` (mounts, env, DPI per toolkit), `linux/bridge.sh` (reports the folders `linuxd` shares with Android), `tools/linux/gbos-icon` / `gbos-app-pin` (icon import + desktop/dock/Launchpad pinning), `update/components.sh` (independent Android/Linux updates with rollback).
+- Biometrics: `security/fingerprint.sh` (Touch ID), `security/faceid.py` + `face.sh` (camera), `security/lockscreen.sh`, `security/suspend.sh`, `security/backlight.sh`.
+- Module 5 (Apps): `toolbox/app/js/modules/apps.js` + `tools/apps/gbos-apk-icon`; installs APKs, extracts an installed app's icon into a persistent vault (`/data/gbos-icons`), generates tinted variants and uninstalls while keeping the icon — Linux apps and their icons are untouched.
+- Install, environment and verification steps: `docs/INSTALL.md`. Design/MCP workflow: `docs/MCP.md`. Known gaps: `docs/LIMITATIONS.md`.
 
 ## Build
 
 ```sh
-cd gbos/touchbar/host
-./build.sh
+cd touchbar/host && ./build.sh     # apps/gbos-touchbar.apk
+cd toolbox/host  && ./build.sh     # apps/gbos-toolbox.apk
 ```
 
 Install or remove Linux apps from Toolbox:

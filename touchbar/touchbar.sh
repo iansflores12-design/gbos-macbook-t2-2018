@@ -93,8 +93,17 @@ profile_for() {
   esac
 }
 
+# Preferencias del Toolbox (píldoras visibles y modo Touch-Only). Viven en
+# /data/local/tmp/gbos-toolbox/touchbar.kv, que escribe gbos-toolboxd.
+TB_PREFS=${GBOS_STATE:-/data/local/tmp}/gbos-toolbox/touchbar.kv
+tb_pref() { sed -n "s/^$1=//p" "$TB_PREFS" 2>/dev/null | tail -n 1; }
+
 build_url() {
-  printf 'file://%s?app=%s&seed=%s&theme=%s' "$PAGE" "$1" "$(printf '%s' "$2" | sed 's/#/%23/')" "$3"
+  _p=$(tb_pref TOUCHBAR_PILLS); _t=$(tb_pref TOUCHBAR_TOUCH_ONLY)
+  _extra=
+  [ -n "${_p:-}" ] && _extra="$_extra&pills=$(printf '%s' "$_p" | tr ',' '\n' | grep -E '^(bright|vol|kbd)$' | tr '\n' ',' | sed 's/,$//')"
+  [ "${_t:-0}" = 1 ] && _extra="$_extra&touchonly=1"
+  printf 'file://%s?app=%s&seed=%s&theme=%s%s' "$PAGE" "$1" "$(printf '%s' "$2" | sed 's/#/%23/')" "$3" "$_extra"
 }
 
 open_url() {
@@ -102,6 +111,8 @@ open_url() {
     sh -c "$TOUCHBAR_OPEN \"\$1\"" _ "$1"
     return
   fi
+  # Both routes below draw on the main display (overlay APK or browser).
+  [ "${TOUCHBAR_OVERLAY:-$(cfg_value TOUCHBAR_OVERLAY | tr -d '\r')}" = 1 ] || return 0
   # 1. el host de overlay (gbos/apps/gbos-touchbar.apk): la barra queda encima
   #    de la app en primer plano y cambia de perfil sin recargar
   if pm path --user 10 org.gbos.touchbar >/dev/null 2>&1; then

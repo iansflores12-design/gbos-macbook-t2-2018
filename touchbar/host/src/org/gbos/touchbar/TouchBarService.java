@@ -251,6 +251,27 @@ public class TouchBarService extends Service {
         }
     }
 
+    /**
+     * Estado del glow de Gemini que reporta el panel (idle, ready, thinking,
+     * talking, speaking, error). La barra lo refleja si expone
+     * TouchBar.setGeminiState; si no, se ignora sin romper nada.
+     */
+    void setGeminiState(final String mode) {
+        final String m = mode == null ? "idle" : mode
+                .replaceAll("[^a-z]", "");
+        if (web == null) return;
+        ui.post(new Runnable() {
+            public void run() {
+                if (web == null) return;
+                try {
+                    web.evaluateJavascript("if(window.TouchBar&&TouchBar.setGeminiState)"
+                            + "{TouchBar.setGeminiState('" + m + "')}", null);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Uri u = intent == null ? null : intent.getData();

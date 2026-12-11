@@ -1,0 +1,664 @@
+#!/system/bin/sh
+# gbOS86 — Toolbox backend daemon
+# ---------------------------------------------------------------------------
+# Root service behind the Toolbox UI. The app never touches hardware directly:
+# it writes one command per line to $STATE/cmd and reads $STATE/state.json.
+#
+#   gbos-toolboxd            run forever (init service gbos_toolboxd)
+#   gbos-toolboxd --once     refresh state once and exit
+#   gbos-toolboxd --drain    process pending commands once and exit
+#
+# Command format (values URL-encoded):
+#   op|k=v|k=v          e.g.  gpu.set|mode=igpu
+#   gpu.set|mode=igpu
+#
+# Secrets: a parameter named "secret" is never logged or echoed.
+# State is cached where a probe is slow (container calls, icon trees).
+# ---------------------------------------------------------------------------
+set -u
+
+G=${GBOS_G:-/postinstall/gbos}
+BASE=${GBOS_LINUX_BASE:-/data/gbos-linux}
+STATE=${GBOS_STATE:-/data/local/tmp}/gbos-toolbox
+CACHE=$STATE/cache
+CFG=$STATE/settings.json
+SHORTCUTS=$STATE/shortcuts.tsv
+VAULT=${GBOS_ICON_VAULT:-/data/gbos-icons}
+APPSKV=$STATE/apps.kv
+RESULT=$STATE/result.json
+PILLS=$STATE/pills.txt
+LOG=$STATE/toolboxd.log
+CMD=$STATE/cmd
+mkdir -p "$STATE" "$CACHE" 2>/dev/null
+
+say() { echo "$*"; }
+log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
+
+jesc() { printf '%s' "${1:-}" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n\r'; }
+
+urldecode() { printf '%b' "$(printf '%s' "$1" | sed 's/+/ /g; s/%/\\x/g')"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+proc_running() { ps -A 2>/dev/null | grep -v grep | grep -q "$1"; }
+
+cache_fresh() { # file max_age_seconds
+  [ -f "$1" ] || return 1
+  now=$(date +%s); then_=$(stat -c %Y "$1" 2>/dev/null || echo 0)
+  [ $((now - then_)) -lt "${2:-30}" ]
+}
+
+# Values the app sends that are authoritative for us.
+pills_get() { [ -f "$PILLS" ] && cat "$PILLS" | tr '\n' ',' | sed 's/,$//' || printf 'bright,vol,kbd'; }
+shortcuts_json() {
+  out=""; n=0
+  [ -f "$SHORTCUTS" ] || { printf '[]'; return; }
+  while IFS='	' read -r id label icon exec; do
+    [ -n "${id:-}" ] || continue
+    [ "$n" -gt 0 ] && out="$out,"
+    out="$out{\"id\":\"$(jesc "$id")\",\"label\":\"$(jesc "$label")\",\"icon\":\"$(jesc "$icon")\",\"exec\":\"$(jesc "$exec")\"}"
+    n=$((n+1))
+  done < "$SHORTCUTS"
+  printf '[%s]' "$out"
+}
+
+# --- Módulo 5: apps, iconos y bóveda persistente --------------------------
+
+mkdir -p "$VAULT" 2>/dev/null
+chmod 0755 "$VAULT" 2>/dev/null
+
+slug() { printf '%s' "$1" | tr 'A-Z ' 'a-z-' | tr -cd 'a-z0-9._-' | cut -c1-60; }
+
+apps_pref() { sed -n "s/^$1=//p" "$APPSKV" 2>/dev/null | tail -n 1; }
+
+# Color de acento del sistema. gbOS es Android: el tema lo elige el usuario en
+# Ajustes y lo aplican los overlays de personalización. Aquí sólo se LEE:
+#   1. settings secure theme_customization_overlay_packages (Android 12+)
+#   2. settings secure accent_color (ROMs que lo exponen así)
+#   3. overlay habilitado cuyo nombre corresponde a una paleta conocida
+#   4. propiedad persist.sys.theme.accent
+# Si nada responde, el tinte queda en "fallback" (gris neutro) y la UI lo dice;
+# nunca se inventa un color de marca.
+normalize_hex() {
+  h=$(printf '%s' "$1" | tr -d '# ' | tr 'a-f' 'A-F' | cut -c1-8)
+  case "$h" in
+    ????????) h=$(printf '%s' "$h" | cut -c3-8) ;;   # AARRGGBB -> RRGGBB
+  esac
+  case "$h" in
+    ??????) printf '%s' "$h" ;;
+    *) return 1 ;;
+  esac
+}
+
+system_tint() {
+  # caché corta: leer settings/overlay no es gratis y no cambia cada segundo
+  if cache_fresh "$CACHE/tint" 90; then cat "$CACHE/tint"; return; fi
+  tint=""; src=""
+  if [ -n "${GBOS_TINT:-}" ]; then tint=$(normalize_hex "$GBOS_TINT") && src=env; fi
+  if [ -z "$tint" ] && have settings; then
+    tc=$(settings get secure theme_customization_overlay_packages 2>/dev/null)
+    case "$tc" in
+      *accent*)
+        # la clave real es "android.theme.customization.accent_color"
+        raw=$(printf '%s' "$tc" | grep -o 'accent_color[^,}]*' | grep -oE '#?[0-9A-Fa-f]{6,8}' | head -n 1)
+        [ -n "${raw:-}" ] && tint=$(normalize_hex "$raw") && src=system ;;
+    esac
+    if [ -z "$tint" ]; then
+      raw=$(settings get secure accent_color 2>/dev/null)
+      case "${raw:-}" in null|'') : ;; *) tint=$(normalize_hex "$raw") && src=system ;; esac
+    fi
+  fi
+  if [ -z "$tint" ] && have cmd; then
+    ov=$(cmd overlay list --user 0 2>/dev/null | grep '^\[x\]' | grep -iE 'color|accent|palette' | head -n 1)
+    case "$ov" in
+      *ocean*)   tint=$(normalize_hex 0B57D0) ;;
+      *forest*)  tint=$(normalize_hex 146C2E) ;;
+      *orchid*)  tint=$(normalize_hex 6E4EA8) ;;
+      *lavender*) tint=$(normalize_hex 7C4DFF) ;;
+      *rose*)    tint=$(normalize_hex A73E5C) ;;
+      *slate*)   tint=$(normalize_hex 43536B) ;;
+      *fire*)    tint=$(normalize_hex B3261E) ;;
+      *) tint="" ;;
+    esac
+    [ -n "$tint" ] && src=overlay
+  fi
+  if [ -z "$tint" ] && have getprop; then
+    raw=$(getprop persist.sys.theme.accent 2>/dev/null)
+    [ -n "${raw:-}" ] && tint=$(normalize_hex "$raw") && src=prop
+  fi
+  if [ -z "$tint" ]; then tint=9E9E9E; src=fallback; fi
+  out=$(printf '{"hex":"%s","source":"%s"}' "$tint" "$src")
+  printf '%s' "$out" > "$CACHE/tint" 2>/dev/null
+  printf '%s' "$out"
+}
+
+system_night() {
+  v=$(settings get secure ui_night_mode 2>/dev/null)
+  case "${v:-}" in
+    2) printf 'dark' ;;
+    1) printf 'light' ;;
+    *) printf 'auto' ;;
+  esac
+}
+
+apps_set() { # key value
+  grep -v "^$1=" "$APPSKV" 2>/dev/null > "$APPSKV.tmp"
+  printf '%s=%s\n' "$1" "$2" >> "$APPSKV.tmp"
+  mv -f "$APPSKV.tmp" "$APPSKV" 2>/dev/null
+}
+
+result() { # op ok msg
+  printf '{"op":"%s","ok":%s,"msg":"%s","ts":%s}' \
+    "$(jesc "$1")" "$2" "$(jesc "$3")" "$(date +%s)" > "$RESULT.tmp" 2>/dev/null &&
+    mv -f "$RESULT.tmp" "$RESULT" 2>/dev/null
+  chmod 0644 "$RESULT" 2>/dev/null
+}
+
+result_json() { [ -f "$RESULT" ] && cat "$RESULT" || printf 'null'; }
+
+vault_file() { # key -> path o vacío
+  for e in png webp svg; do
+    [ -f "$VAULT/$1.$e" ] && { printf '%s' "$VAULT/$1.$e"; return 0; }
+  done
+  return 1
+}
+
+pretty_label() {
+  tail=${1##*.}
+  printf '%s' "$tail" | tr '_' ' ' | awk '{for(i=1;i<=NF;i++) $i=toupper(substr($i,1,1)) substr($i,2); print}'
+}
+
+is_protected() {
+  case "$1" in
+    org.gbos.toolbox|org.gbos.touchbar|os.gbos.linuxhost|android|com.android.systemui) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Lista de apps Android de usuario + apps Linux + estado de sus iconos.
+# El icono no viaja en el JSON: se sirve por el bridge (icon(key)) como data URI.
+apps_json() {
+  themed=$(apps_pref THEMED); [ -n "${themed:-}" ] || themed=0
+  # Por defecto el tinte viene del sistema; TINT sólo existe si el usuario lo
+  # fija a mano (entonces source=manual y no se consulta cada vez).
+  tinfo=$(system_tint)
+  tint=$(printf '%s' "$tinfo" | sed -n 's/.*"hex":"\([0-9A-F]*\)".*/\1/p')
+  tsrc=$(printf '%s' "$tinfo" | sed -n 's/.*"source":"\([a-z]*\)".*/\1/p')
+  tmode=$(apps_pref TINT_MODE); [ -n "${tmode:-}" ] || tmode=system
+  if [ "$tmode" = manual ]; then
+    m=$(normalize_hex "$(apps_pref TINT)" 2>/dev/null) && { tint=$m; tsrc=manual; } || tmode=system
+  fi
+  night=$(system_night)
+  android=""; n=0
+  if have pm; then
+    pm list packages -3 -f 2>/dev/null > "$STATE/.pm.$$"
+    while IFS= read -r line; do
+      [ -n "${line:-}" ] || continue
+      case "$line" in
+        package:*=*) pkg=${line##*=}; apk=${line%="$pkg"}; apk=${apk#package:} ;;
+        package:*)   pkg=${line#package:}; apk="" ;;
+        *) continue ;;
+      esac
+      kb=$(basename "$pkg")
+      lab=$(pretty_label "$pkg")
+      size=0
+      [ -f "$apk" ] && size=$(du -k "$apk" 2>/dev/null | awk '{printf "%.1f", $1/1024}')
+      running=false
+      have pidof && pidof "$pkg" >/dev/null 2>&1 && running=true
+      icon=""; themedicon=false
+      if vault_file "$kb" >/dev/null 2>&1; then
+        icon=$kb
+        [ -f "$VAULT/$kb-themed.svg" ] && themedicon=true
+      fi
+      prot=false; is_protected "$pkg" && prot=true
+      [ "$n" -gt 0 ] && android="$android,"
+      android="$android{\"pkg\":\"$(jesc "$pkg")\",\"label\":\"$(jesc "$lab")\",\"key\":\"$(jesc "$kb")\",\"size_mb\":${size:-0},\"running\":$running,\"icon\":\"$(jesc "$icon")\",\"themed\":$themedicon,\"protected\":$prot}"
+      n=$((n+1))
+      [ "$n" -ge 80 ] && break
+    done < "$STATE/.pm.$$"
+    rm -f "$STATE/.pm.$$"
+  fi
+  linux=""; l=0
+  if [ -d "$BASE/home/.local/share/applications" ]; then
+    for f in "$BASE/home/.local/share/applications"/*.desktop; do
+      [ -f "$f" ] || continue
+      nm=$(sed -n 's/^Name=//p' "$f" | head -n 1)
+      ex=$(sed -n 's/^Exec=//p' "$f" | head -n 1)
+      [ -n "${nm:-}" ] || continue
+      key=$(slug "$nm")
+      icon=""; vault_file "$key" >/dev/null 2>&1 && icon=$key
+      [ "$l" -gt 0 ] && linux="$linux,"
+      linux="$linux{\"name\":\"$(jesc "$nm")\",\"exec\":\"$(jesc "${ex:-}")\",\"key\":\"$(jesc "$key")\",\"icon\":\"$(jesc "$icon")\"}"
+      l=$((l+1))
+      [ "$l" -ge 40 ] && break
+    done
+  fi
+  vcount=0
+  if [ -d "$VAULT" ]; then
+    vcount=$(find "$VAULT" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
+  fi
+  printf '{"themed":%s,"tint":"%s","tint_source":"%s","tint_mode":"%s","night":"%s","vault":"%s","vault_count":%s,"android":[%s],"linux":[%s],"result":%s}' \
+    "$([ "$themed" = 1 ] && echo true || echo false)" "$(jesc "$tint")" "$(jesc "${tsrc:-unknown}")" "$(jesc "$tmode")" "$(jesc "$night")" "$(jesc "$VAULT")" "${vcount:-0}" "$android" "$linux" "$(result_json)"
+}
+
+touchbar_json() {
+  tb=$(sh "$G/touchbar/isolation.sh" status 2>/dev/null | head -n 1)
+  [ -n "${tb:-}" ] || tb='{"panel":{"width":2170,"height":60},"touchbar":"","primary":""}'
+  panel=$(printf '%s' "$tb" | sed -n 's/.*"panel":{\([^}]*\)}.*/\1/p')
+  inner=$(printf '%s' "$tb" | sed -n 's/.*"touchbar":"\([^"]*\)".*/\1/p')
+  connected=false
+  printf '%s' "$inner" | grep -q 'status=connected' && connected=true
+  iso=ok
+  printf '%s' "$inner" | grep -q 'isolated=0' && iso=warn
+  layout=$(sed -n 's/^TOUCHBAR_LAST_LAYOUT=//p' "$STATE/touchbar.kv" 2>/dev/null | tail -n 1)
+  touch_only=false
+  [ "$(sed -n 's/^TOUCHBAR_TOUCH_ONLY=//p' "$STATE/touchbar.kv" 2>/dev/null | tail -n 1)" = 1 ] && touch_only=true
+  printf '{"connected":%s,"width":2170,"height":60,"layout":"%s","touch_only":%s,"gemini":true,"isolation":"%s","pills":[%s],"shortcuts":%s}' \
+    "$connected" "$(jesc "${layout:-desktop}")" "$touch_only" "$iso" "$(pills_json)" "$(shortcuts_json)"
+}
+
+pills_json() {
+  n=0; out=""
+  for p in $(pills_get | tr ',' ' '); do
+    [ -n "$p" ] || continue
+    val=$(sed -n "s/^$p=//p" "$STATE/pill-values.kv" 2>/dev/null | tail -n 1)
+    [ -n "$val" ] || val=50
+    [ "$n" -gt 0 ] && out="$out,"
+    out="$out{\"id\":\"$p\",\"value\":$val}"
+    n=$((n+1))
+  done
+  printf '%s' "$out"
+}
+
+linux_json() {
+  installed=false; [ -d "$BASE/rootfs" ] && installed=true
+  running=false; proc_running "linuxd serve" && running=true
+  ver=""; [ -f "$BASE/rootfs/etc/os-release" ] && ver=$(sed -n 's/^PRETTY_NAME="\{0,1\}\([^"]*\)"\{0,1\}/\1/p' "$BASE/rootfs/etc/os-release" | head -n 1)
+  kern=$(uname -r); arch=$(uname -m)
+  up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null | cut -d. -f1); up=${up:-0}
+  upstr="$((up/3600)) h $(((up%3600)/60)) min"
+  # disk: total/used/free of /data in GB
+  set -- $(df -k /data 2>/dev/null | awk 'NR==2{print $2,$3,$4}')
+  tot=${1:-0}; used=${2:-0}; free=${3:-0}
+  linux_gb=0
+  if [ -d "$BASE/rootfs" ]; then
+    if cache_fresh "$CACHE/du" 600; then linux_gb=$(cat "$CACHE/du"); else
+      linux_gb=$(du -sk "$BASE/rootfs" 2>/dev/null | awk '{printf "%.1f", $1/1048576}')
+      echo "${linux_gb:-0}" > "$CACHE/du" 2>/dev/null
+    fi
+  fi
+  pkgs=0
+  if cache_fresh "$CACHE/pkg" 600; then pkgs=$(cat "$CACHE/pkg"); else
+    [ -f "$BASE/rootfs/var/lib/dpkg/status" ] && pkgs=$(grep -c '^Package:' "$BASE/rootfs/var/lib/dpkg/status" 2>/dev/null)
+    echo "${pkgs:-0}" > "$CACHE/pkg" 2>/dev/null
+  fi
+  apps=""
+  if [ -d "$BASE/home/.local/share/applications" ]; then
+    n=0
+    for f in "$BASE/home/.local/share/applications"/*.desktop; do
+      [ -f "$f" ] || continue
+      nm=$(sed -n 's/^Name=//p' "$f" | head -n 1)
+      ex=$(sed -n 's/^Exec=//p' "$f" | head -n 1)
+      [ -n "${nm:-}" ] || continue
+      [ "$n" -gt 0 ] && apps="$apps,"
+      apps="$apps{\"name\":\"$(jesc "$nm")\",\"path\":\"$(jesc "${ex:-}")\",\"icon\":\"▸\",\"running\":false}"
+      n=$((n+1))
+      [ "$n" -ge 40 ] && break
+    done
+  fi
+  icons=""
+  if [ -d "$BASE/home/.local/share/gbos/icons" ]; then
+    n=0
+    for d in "$BASE/home/.local/share/gbos/icons"/*; do
+      [ -d "$d" ] || continue
+      nm=$(sed -n 's/.*"name": "\(.*\)".*/\1/p' "$d/meta.json" 2>/dev/null | head -n 1)
+      [ -n "${nm:-}" ] || nm=$(basename "$d")
+      [ "$n" -gt 0 ] && icons="$icons,"
+      icons="$icons{\"name\":\"$(jesc "$nm")\",\"file\":\"$(basename "$d")\"}"
+      n=$((n+1))
+    done
+  fi
+  warn=false
+  [ "${free:-0}" -lt 20971520 ] && warn=true
+  printf '{"installed":%s,"running":%s,"version":"%s","kernel":"%s","arch":"%s","uptime":"%s","packages":%s,"health":"%s","storage":{"total_gb":%s,"used_gb":%s,"free_gb":%s,"linux_gb":%s,"warn":%s},"apps":[%s],"icons":[%s]}' \
+    "$installed" "$running" "$(jesc "$ver")" "$(jesc "$kern")" "$(jesc "$arch")" "$upstr" "${pkgs:-0}" \
+    "$([ "$installed" = true ] && echo ok || echo unavailable)" \
+    "$((tot/1048576))" "$((used/1048576))" "$((free/1048576))" "${linux_gb:-0}" "$warn" "$apps" "$icons"
+}
+
+power_json() {
+  ch=$(sh "$G/power/charge.sh" json 2>/dev/null | head -n 1)
+  [ -n "${ch:-}" ] || ch='{"mode":"health","limit":80,"charge":null,"forced":false,"hardware":false}'
+  gp=$(sh "$G/power/gpu-select.sh" json 2>/dev/null | head -n 1)
+  [ -n "${gp:-}" ] || gp='{"preference":"auto","ac":true,"gpus":""}'
+  # battery and temperature
+  bat=""; stt=""; ac=false
+  for p in /sys/class/power_supply/*; do
+    [ "$(cat "$p/type" 2>/dev/null)" = Battery ] && { bat=$(cat "$p/capacity" 2>/dev/null); stt=$(cat "$p/status" 2>/dev/null); }
+    [ "$(cat "$p/type" 2>/dev/null)" = Mains ] && [ "$(cat "$p/online" 2>/dev/null)" = 1 ] && ac=true
+  done
+  t=0
+  for z in /sys/class/thermal/thermal_zone*; do
+    [ "$(cat "$z/type" 2>/dev/null)" = x86_pkg_temp ] && t=$(cat "$z/temp" 2>/dev/null)
+  done
+  t=$(( ${t:-0} / 1000 ))
+  mode=$(cat /data/local/tmp/gbos-power-mode 2>/dev/null || sed -n 's/^POWER_MODE=//p' "$G/gbos.cfg" 2>/dev/null | tail -n 1)
+  cpu=$(sed -n 's/^CPU_POWER=//p' "$G/gbos.cfg" 2>/dev/null | tail -n 1)
+  printf '{"battery":%s,"charging":%s,"ac":%s,"temp_c":%s,"cpu_profile":"%s","power_mode":"%s","cpu_load":0,"gpu":%s,"charge":%s}' \
+    "${bat:-0}" "$([ "$stt" = Charging ] && echo true || echo false)" "$ac" "${t:-0}" \
+    "$(jesc "${cpu:-adaptive}")" "$(jesc "${mode:-hybrid}")" "$gp" "$ch"
+}
+
+gemini_json() {
+  if cache_fresh "$CACHE/gemini" 30; then cat "$CACHE/gemini"; return; fi
+  out='{"engine":"local","model":"","models":[],"keys":[],"active_key":null,"fallback":true,"last_error":null,"params":{"temperature":0.2,"max_tokens":2048}}'
+  if [ -x "$G/linux/linuxd" ] && [ -d "$BASE/rootfs" ]; then
+    r=$("$G/linux/linuxd" run -- /usr/local/bin/gbos-gemini --status 2>/dev/null | tail -n 1)
+    [ -n "${r:-}" ] && out=$r
+  fi
+  printf '%s' "$out" > "$CACHE/gemini" 2>/dev/null
+  printf '%s' "$out"
+}
+
+bio_json() {
+  ti=unavailable; reason="SEP sin driver (t2_sep_transport)"
+  [ -e /dev/t2-aks ] && ti=ready && reason=""
+  face=unavailable; templates=0
+  [ -e /dev/video0 ] && face=ready
+  [ -f "$BASE/home/.config/gbos-faceid/templates.json" ] && templates=1
+  printf '{"touchid":"%s","touchid_reason":"%s","face":"%s","face_templates":%s,"lockscreen":"%s"}' \
+    "$ti" "$(jesc "$reason")" "$face" "$templates" \
+    "$([ "$(settings get secure lockscreen.disabled 2>/dev/null)" = 0 ] && echo enabled || echo disabled)"
+}
+
+drivers_json() {
+  if cache_fresh "$CACHE/drivers" 180; then cat "$CACHE/drivers"; return; fi
+  a=$(sh "$G/drivers/audio-t2.sh" --json 2>/dev/null | head -n 1)
+  c=$(sh "$G/drivers/camera-t2.sh" --json 2>/dev/null | head -n 1)
+  amsg=$(printf '%s' "${a:-}" | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')
+  cmsg=$(printf '%s' "${c:-}" | sed -n 's/.*"state":"\([a-z]*\)".*/\1/p')
+  out=$(printf '{"audio":"%s","camera":"%s","input":"%s","touchbar":"ok","sep":"%s","gpu":"ok"}' \
+    "${amsg:-unavailable}" "${cmsg:-unavailable}" \
+    "$([ -e "$G/drivers/input-freeze.sh" ] && echo ok || echo missing)" \
+    "$([ -e /dev/t2-aks ] && echo ok || echo missing)")
+  printf '%s' "$out" > "$CACHE/drivers" 2>/dev/null
+  printf '%s' "$out"
+}
+
+build_state() {
+  mkdir -p "$STATE" 2>/dev/null
+  tmp=$STATE/state.json.tmp
+  tb=$(touchbar_json)
+  br=$(sh "$G/linux/bridge.sh" json 2>/dev/null | head -n 1)
+  [ -n "${br:-}" ] || br='{"android":"","linux":"","mounted":false}'
+  av=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' /data/gbos-update/android/manifest.json 2>/dev/null | head -n 1)
+  lv=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' /data/gbos-update/linux/manifest.json 2>/dev/null | head -n 1)
+  {
+    printf '{"ts":%s,"linux":%s,"power":%s,"touchbar":%s,"gemini":%s,"biometrics":%s,"apps":%s,"drivers":%s,"bridge":%s,"updates":{"android":"%s","linux":"%s","staged":null}}' \
+      "$(date +%s)" "$(linux_json)" "$(power_json)" "$tb" "$(gemini_json)" "$(bio_json)" \
+      "$(apps_json)" "$(drivers_json)" "$br" "$(jesc "${av:-—}")" "$(jesc "${lv:-—}")"
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$STATE/state.json" 2>/dev/null
+  # The app (user 10) only reads this file; keep it readable but not writable.
+  chmod 0755 "$STATE" 2>/dev/null
+  chmod 0644 "$STATE/state.json" 2>/dev/null
+  printf '%s' "$STATE/state.json"
+}
+
+# --- actions --------------------------------------------------------------
+
+kv() { # kv LINE KEY  (extract k=v from the command line)
+  printf '%s' "$1" | tr '|' '\n' | sed -n "s/^$2=//p" | head -n 1
+}
+
+run_in_linux() {
+  [ -x "$G/linux/linuxd" ] && [ -d "$BASE/rootfs" ] || return 1
+  "$G/linux/linuxd" run -- "$@"
+}
+
+touchbar_set() { # key value
+  kvf=$STATE/touchbar.kv
+  grep -v "^$1=" "$kvf" 2>/dev/null > "$kvf.tmp"
+  echo "$1=$2" >> "$kvf.tmp"
+  mv -f "$kvf.tmp" "$kvf" 2>/dev/null
+}
+
+apply_touchbar() {
+  layout=$(sed -n 's/^TOUCHBAR_LAST_LAYOUT=//p' "$STATE/touchbar.kv" 2>/dev/null | tail -n 1)
+  sh "$G/touchbar/touchbar.sh" --app "${layout:-desktop}" >/dev/null 2>&1 || true
+  # The renderer re-reads prefs on start; a running overlay is refreshed by
+  # touchbar.sh --watch (tb-run.sh).
+}
+
+dispatch() {
+  line=$1
+  op=${line%%|*}
+  case "$op" in
+    refresh) build_state >/dev/null ;;
+    linux.start) start gbos_linuxd 2>/dev/null; log "linux.start" ;;
+    linux.stop) stop gbos_linuxd 2>/dev/null; log "linux.stop" ;;
+    linux.restart) stop gbos_linuxd 2>/dev/null; sleep 1; start gbos_linuxd 2>/dev/null; log "linux.restart" ;;
+    linux.health) log "health: $(sh "$G/drivers/audit.sh" --json 2>/dev/null)" ;;
+    linux.install)
+      path=$(urldecode "$(kv "$line" path)")
+      ( run_in_linux /usr/local/bin/gbos-app-manager install "$path" >>"$LOG" 2>&1 ) & ;;
+    linux.uninstall)
+      name=$(urldecode "$(kv "$line" name)")
+      ( run_in_linux /usr/local/bin/gbos-app-manager uninstall "$name" >>"$LOG" 2>&1 ) & ;;
+    icon.import)
+      path=$(urldecode "$(kv "$line" path)"); nm=$(urldecode "$(kv "$line" name)")
+      ( run_in_linux /usr/local/bin/gbos-icon import "$path" --name "$nm" >>"$LOG" 2>&1 ) & ;;
+    icon.pin)
+      nm=$(urldecode "$(kv "$line" name)")
+      ( run_in_linux /usr/local/bin/gbos-app-pin "$nm" >>"$LOG" 2>&1 ) & ;;
+    # --- Módulo 5: Apps ---------------------------------------------------
+    apps.install)
+      path=$(urldecode "$(kv "$line" path)")
+      case "$path" in
+        *.apk) need_apk=1 ;;
+        *) need_apk=0 ;;
+      esac
+      if [ "$need_apk" = 0 ]; then
+        result apps.install false "Sólo se instalan archivos .apk desde aquí"
+      elif [ ! -f "$path" ]; then result apps.install false "No existe: $path"; else
+        ( out=$(pm install -r -g "$path" 2>&1); rc=$?
+          if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q Success; then
+            result apps.install true "Instalada $(basename "$path")"
+          else
+            result apps.install false "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)"
+          fi
+          log "apps.install rc=$rc" ) &
+      fi ;;
+    apps.uninstall)
+      pkg=$(urldecode "$(kv "$line" pkg)"); keep=$(kv "$line" keep)
+      [ -n "${keep:-}" ] || keep=1
+      if is_protected "$pkg"; then
+        result apps.uninstall false "$pkg es parte del sistema gbOS: no se desinstala"
+      else
+        ( if [ "$keep" = 1 ]; then
+            sh "$G/tools/apps/gbos-apk-icon" grab "$pkg" --out "$VAULT" >>"$LOG" 2>&1 || \
+              log "uninstall: no pude conservar el icono de $pkg"
+          fi
+          out=$(pm uninstall --user 0 "$pkg" 2>&1) || out=$(pm uninstall "$pkg" 2>&1)
+          case "$out" in
+            *Success*) result apps.uninstall true "$pkg desinstalada$( [ "$keep" = 1 ] && printf '; icono conservado' )" ;;
+            *) result apps.uninstall false "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-240)" ;;
+          esac
+          log "apps.uninstall $pkg" ) &
+      fi ;;
+    apps.icon.grab)
+      pkg=$(urldecode "$(kv "$line" pkg)")
+      ( out=$(sh "$G/tools/apps/gbos-apk-icon" grab "$pkg" --out "$VAULT" 2>>"$LOG")
+        if [ -n "${out:-}" ] && [ -f "$out" ]; then
+          result apps.icon.grab true "Icono de $pkg guardado"
+        else
+          result apps.icon.grab false "No pude sacar el icono de $pkg (adaptativo o sin PNG/WebP)"
+        fi ) & ;;
+    apps.icon.theme)
+      pkg=$(urldecode "$(kv "$line" pkg)"); key=$(slug "$pkg")
+      iconf=$(vault_file "$key" 2>/dev/null)
+      if [ -z "$key" ] || [ -z "${iconf:-}" ]; then
+        result apps.icon.theme false "Primero roba el icono de $pkg"
+      else
+        ( if [ -f "$VAULT/$key-themed.svg" ]; then
+            rm -f "$VAULT/$key-themed.svg"
+            result apps.icon.theme true "Tema quitado de $key"
+          else
+            # El color lo dicta el sistema (Ajustes → tema); si no expone
+            # ninguno, system_tint devuelve el neutro y source=fallback.
+            if [ "$(apps_pref TINT_MODE)" = manual ]; then
+              c=$(normalize_hex "$(apps_pref TINT)" 2>/dev/null || printf '9E9E9E')
+              csrc=manual
+            else
+              ti=$(system_tint)
+              c=$(printf '%s' "$ti" | sed -n 's/.*"hex":"\([0-9A-F]*\)".*/\1/p')
+              csrc=$(printf '%s' "$ti" | sed -n 's/.*"source":"\([a-z]*\)".*/\1/p')
+            fi
+            sh "$G/tools/apps/gbos-apk-icon" theme "$iconf" "$VAULT/$key-themed.svg" "${c:-9E9E9E}" >>"$LOG" 2>&1 && \
+              result apps.icon.theme true "Variante temática con #${c:-9E9E9E} del sistema ($csrc)" || \
+              result apps.icon.theme false "No pude generar la variante temática"
+          fi ) &
+      fi ;;
+    apps.themed)
+      apps_set THEMED "$([ "$(kv "$line" on)" = true ] && echo 1 || echo 0)"
+      log "apps themed=$(apps_pref THEMED)" ;;
+    apps.tint)
+      mode=$(kv "$line" mode); t=$(urldecode "$(kv "$line" tint)")
+      case "$mode" in
+        manual) apps_set TINT_MODE manual; [ -n "${t:-}" ] && apps_set TINT "$t" ;;
+        *) apps_set TINT_MODE system; rm -f "$CACHE/tint" 2>/dev/null ;;
+      esac
+      log "apps tint mode=$(apps_pref TINT_MODE) color=$(apps_pref TINT)" ;;
+    apps.icon.pin)
+      pkg=$(urldecode "$(kv "$line" pkg)"); name=$(urldecode "$(kv "$line" name)")
+      key=$(slug "$pkg"); srcf=$(vault_file "$key" 2>/dev/null)
+      if [ -z "${name:-}" ] || [ -z "${srcf:-}" ]; then
+        result apps.icon.pin false "Necesito una app Linux y un icono ya robado"
+      else
+        ( ext=${srcf##*.}; shared=$BASE/home/Shared
+          mkdir -p "$shared" 2>/dev/null
+          cp -f "$srcf" "$shared/.gbos-import.$ext" 2>/dev/null
+          if run_in_linux /usr/local/bin/gbos-icon import "/home/user/Shared/.gbos-import.$ext" --name "$name" --app "$(slug "$name")" >>"$LOG" 2>&1; then
+            result apps.icon.pin true "Icono aplicado a $name"
+          else
+            result apps.icon.pin false "El entorno Linux no está disponible"
+          fi ) &
+      fi ;;
+    apps.refresh) rm -f "$CACHE/apps" 2>/dev/null; log "apps.refresh" ;;
+    gpu.set) sh "$G/power/gpu-select.sh" set "$(kv "$line" mode)" >/dev/null 2>&1; log "gpu $(kv "$line" mode)" ;;
+    power.mode) echo "$(kv "$line" mode)" > /data/local/tmp/gbos-power-mode; log "power mode $(kv "$line" mode)" ;;
+    power.cpu) log "cpu profile $(kv "$line" profile) (applies on next boot; see gbos.cfg)" ;;
+    charge.set) sh "$G/power/charge.sh" set "$(kv "$line" mode)" >/dev/null 2>&1; log "charge $(kv "$line" mode)" ;;
+    charge.limit) sh "$G/power/charge.sh" limit "$(kv "$line" value)" >/dev/null 2>&1; log "charge limit $(kv "$line" value)" ;;
+    charge.full) sh "$G/power/charge.sh" force-full "$(kv "$line" hours)" >/dev/null 2>&1; log "charge full" ;;
+    touchbar.check) sh "$G/touchbar/isolation.sh" apply >/dev/null 2>&1; log "touchbar check rc=$?" ;;
+    touchbar.restart) stop gbos_tbwatchdog 2>/dev/null; start gbos_tbwatchdog 2>/dev/null; log "touchbar restart" ;;
+    touchbar.layout)
+      app=$(urldecode "$(kv "$line" app)"); lay=$(urldecode "$(kv "$line" layout)")
+      if [ -n "${app:-}" ]; then
+                  printf '%s=%s\n' "$app" "$lay" >> "$STATE/app-layouts.kv"
+      else
+        touchbar_set TOUCHBAR_LAST_LAYOUT "$lay"
+      fi
+      apply_touchbar ;;
+    touchbar.pills)
+      touchbar_set TOUCHBAR_PILLS "$(pills_get)"; apply_touchbar ;;
+    touchbar.touchonly)
+      touchbar_set TOUCHBAR_TOUCH_ONLY "$([ "$(kv "$line" on)" = true ] && echo 1 || echo 0)"; apply_touchbar ;;
+    touchbar.gemini) touchbar_set TOUCHBAR_GEMINI "$([ "$(kv "$line" on)" = true ] && echo 1 || echo 0)"; apply_touchbar ;;
+    touchbar.pills.set)
+      want=$(kv "$line" list)
+      printf '%s' "$want" | tr ',' '\n' | grep -E '^(bright|vol|kbd)$' > "$PILLS" 2>/dev/null
+      touchbar_set TOUCHBAR_PILLS "$(pills_get)"
+      apply_touchbar ;;
+    touchbar.pill)
+      id=$(kv "$line" id); v=$(kv "$line" value)
+      grep -v "^$id=" "$STATE/pill-values.kv" 2>/dev/null > "$STATE/pill-values.kv.tmp"
+      echo "$id=$v" >> "$STATE/pill-values.kv.tmp"
+      mv -f "$STATE/pill-values.kv.tmp" "$STATE/pill-values.kv" 2>/dev/null
+      case "$id" in
+        bright) sh "$G/security/backlight.sh" set panel "$v" >/dev/null 2>&1 ;;
+        kbd) sh "$G/security/backlight.sh" set kbd "$v" >/dev/null 2>&1 ;;
+        vol) cmd media_session volume --stream 3 --set "$v" >/dev/null 2>&1 ;;
+      esac ;;
+    touchbar.shortcut.add)
+      printf '%s\t%s\t%s\t%s\n' "s$(date +%s%N | cut -c1-10)" \
+        "$(urldecode "$(kv "$line" label)")" "$(urldecode "$(kv "$line" icon)")" \
+        "$(urldecode "$(kv "$line" exec)")" >> "$SHORTCUTS" ;;
+    touchbar.shortcut.remove)
+      id=$(kv "$line" id); grep -v "^$id	" "$SHORTCUTS" 2>/dev/null > "$SHORTCUTS.tmp"; mv -f "$SHORTCUTS.tmp" "$SHORTCUTS" 2>/dev/null ;;
+    touchbar.shortcut.move)
+      id=$(kv "$line" id); d=$(kv "$line" delta)
+      [ -f "$SHORTCUTS" ] || break
+      awk -F'\t' -v id="$id" -v d="$d" '
+        { lines[NR]=$0; if ($1==id) cur=NR }
+        END { if (!cur) exit; tgt=cur+d; if (tgt<1||tgt>NR) exit;
+              s=lines[cur]; lines[cur]=lines[tgt]; lines[tgt]=s;
+              for (i=1;i<=NR;i++) print lines[i] }
+      ' "$SHORTCUTS" > "$SHORTCUTS.tmp" && mv -f "$SHORTCUTS.tmp" "$SHORTCUTS" ;;
+    gemini.key.add)
+      secret=$(urldecode "$(kv "$line" secret)")
+      model=$(urldecode "$(kv "$line" model)")
+      if [ -n "${model:-}" ]; then
+        ( run_in_linux /usr/local/bin/gbos-gemini --key-add "$secret" --model "$model" >>"$LOG" 2>&1 )
+      else
+        ( run_in_linux /usr/local/bin/gbos-gemini --key-add "$secret" >>"$LOG" 2>&1 )
+      fi
+      log "gemini key added" ;;
+    gemini.key.del) ( run_in_linux /usr/local/bin/gbos-gemini --key-del "$(kv "$line" id)" >>"$LOG" 2>&1 ) & ;;
+    gemini.key.enable) ( run_in_linux /usr/local/bin/gbos-gemini --key-enable "$(kv "$line" id)" "$([ "$(kv "$line" on)" = true ] && echo 1 || echo 0)" >>"$LOG" 2>&1 ) & ;;
+    gemini.key.move) ( run_in_linux /usr/local/bin/gbos-gemini --key-move "$(kv "$line" id)" "$(kv "$line" delta)" >>"$LOG" 2>&1 ) & ;;
+    gemini.model) ( run_in_linux /usr/local/bin/gbos-gemini --set-model "$(urldecode "$(kv "$line" model)")" >>"$LOG" 2>&1 ) & ;;
+    gemini.params)
+      ( run_in_linux /usr/local/bin/gbos-gemini --params "temperature=$(kv "$line" temperature)" "max_tokens=$(kv "$line" max_tokens)" >>"$LOG" 2>&1 ) & ;;
+    gemini.engine) touchbar_set GEMINI_ENGINE "$(kv "$line" engine)" ;;
+    gemini.test) ( run_in_linux /usr/local/bin/gbos-gemini --test >>"$LOG" 2>&1 ) & ;;
+    face.enroll) ( sh "$G/security/face.sh" enroll "$(urldecode "$(kv "$line" label)")" >>"$LOG" 2>&1 ) & ;;
+    face.clear) ( sh "$G/security/face.sh" clear >>"$LOG" 2>&1 ) & ;;
+    updates.apply) ( sh "$G/update/components.sh" apply linux >>"$LOG" 2>&1 ) & ;;
+    *)
+      log "ignored: ${op}" ;;
+  esac
+  case "$op" in
+    gemini.*|face.*) rm -f "$CACHE/gemini" 2>/dev/null ;;
+    *_*) [ "$op" = touchbar.check ] && rm -f "$CACHE/drivers" 2>/dev/null ;;
+  esac
+}
+
+drain() {
+  # Commands from the app live in its device-protected files dir (available
+  # before the first unlock). Fold both queues into ours as root.
+  for q in /data/user_de/10/org.gbos.toolbox/files/cmd \
+           /data/user/10/org.gbos.toolbox/files/cmd; do
+    [ -s "$q" ] || continue
+    cat "$q" >> "$CMD" 2>/dev/null
+    : > "$q" 2>/dev/null
+  done
+  [ -s "$CMD" ] || return 0
+  cp "$CMD" "$STATE/cmd.work" 2>/dev/null
+  : > "$CMD" 2>/dev/null
+  while IFS= read -r line; do
+    [ -n "${line:-}" ] || continue
+    # Never log the secret value.
+    log "cmd ${line%%|*}"
+    dispatch "$line"
+  done < "$STATE/cmd.work"
+  rm -f "$STATE/cmd.work" 2>/dev/null
+}
+
+case "${1:-}" in
+  --once) build_state ;;
+  --drain) drain; build_state ;;
+  *)
+    log "== toolboxd start"
+    [ -f "$PILLS" ] || printf 'bright\nvol\nkbd\n' > "$PILLS"
+    build_state >/dev/null
+    last=0
+    while :; do
+      drain
+      now=$(date +%s)
+      if [ $((now - last)) -ge 3 ]; then
+        build_state >/dev/null
+        last=$now
+      fi
+      sleep 1
+    done ;;
+esac

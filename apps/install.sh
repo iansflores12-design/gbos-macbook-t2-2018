@@ -37,6 +37,7 @@ for apk in $G/apps/*.apk; do
       pkg=
       case "$name" in
         gbos-touchbar.apk) pkg=org.gbos.touchbar ;;
+        gbos-toolbox.apk) pkg=org.gbos.toolbox ;;
         gbos-linuxhost.apk) pkg=os.gbos.linuxhost ;;
       esac
       if [ -n "$pkg" ] && pm uninstall "$pkg" >/dev/null 2>&1; then

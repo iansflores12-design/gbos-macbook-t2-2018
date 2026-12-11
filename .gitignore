@@ -25,6 +25,7 @@ kmod/
 
 # Generated Touch Bar build tree (APK and debug keystore are local artifacts)
 touchbar/host/build/
+toolbox/host/build/
 
 # Local secrets (never commit)
 .gemini/

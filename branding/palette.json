@@ -1,0 +1,18 @@
+{
+  "source": "branding/src/logo-master-1024.png",
+  "colors": {
+    "green": "#49A966",
+    "cream": "#ECE5D5",
+    "amber": "#F7D143",
+    "ink": "#2B2C21"
+  },
+  "sizes": [
+    1024,
+    512,
+    256,
+    128,
+    64,
+    48,
+    32
+  ]
+}

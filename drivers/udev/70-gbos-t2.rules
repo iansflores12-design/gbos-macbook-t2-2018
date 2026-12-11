@@ -1,0 +1,29 @@
+# gbOS86 — T2 device permissions (udev)
+#
+# Android's HALs and the Linux container both need the T2 nodes. Wi-Fi is
+# intentionally absent from this file (out of scope).
+
+# T2 bridge (BCE): audio DMA, camera, Touch Bar transport.
+ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x106b", ATTR{device}=="0x1801", \
+  TAG+="uaccess", MODE="0660", GROUP="audio"
+
+# T2 SEP: no driver yet, but the node must be readable to probe it.
+ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x106b", ATTR{device}=="0x1802", \
+  TAG+="uaccess", MODE="0660", GROUP="input"
+
+# Apple camera (UVC through BCE).
+ACTION=="add|change", SUBSYSTEM=="video4linux", \
+  ATTRS{idVendor}=="05ac", TAG+="uaccess", MODE="0660", GROUP="video"
+
+# ALSA control/pcm nodes: audio group, never world-writable.
+ACTION=="add|change", SUBSYSTEM=="sound", KERNEL=="controlC*", MODE="0660", GROUP="audio"
+ACTION=="add|change", SUBSYSTEM=="sound", KERNEL=="pcmC*", MODE="0660", GROUP="audio"
+
+# Keyboard backlight (appletb_backlight) and panel backlight.
+ACTION=="add|change", SUBSYSTEM=="backlight", KERNEL=="appletb_backlight", \
+  RUN+="/bin/chgrp video /sys/class/backlight/%k/brightness", \
+  RUN+="/bin/chmod 0664 /sys/class/backlight/%k/brightness"
+
+# Ambient light sensor (iBridge) for adaptive brightness.
+ACTION=="add|change", SUBSYSTEM=="iio", KERNEL=="iio:device*", \
+  ATTRS{name}=="*als*", TAG+="uaccess", MODE="0660", GROUP="input"
